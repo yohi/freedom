@@ -18,7 +18,7 @@ describe("catalog", () => {
   });
   it("roles and revision", () => {
     expect(AGENT_SPECS.map((s) => [s.role, s.revision])).toEqual([
-      ["implementer", 1],
+      ["implementer", 2],
       ["read-only", 1],
       ["read-only", 1],
     ]);

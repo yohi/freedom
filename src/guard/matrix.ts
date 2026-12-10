@@ -30,10 +30,9 @@ const RULES: Readonly<Record<Role, readonly Readonly<Rule>[]>> = Object.freeze({
   implementer: Object.freeze([
     ...common,
     r("edit", "*", "allow"),
+    // No automatic shell allows (ledger R15): the host may match a chained command such as
+    // `git status; rm -rf x` against a prefix pattern. Every shell command needs approval.
     r("shell", "*", "ask"),
-    r("shell", "git status*", "allow"),
-    r("shell", "git diff*", "allow"),
-    r("shell", "git log*", "allow"),
     ...denies,
   ]),
   "read-only": Object.freeze([...common, r("edit", "*", "deny"), r("shell", "*", "deny"), ...denies]),

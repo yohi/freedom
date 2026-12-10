@@ -41,13 +41,14 @@ describe("rulesFor", () => {
       expect(evaluate(rules, a, "x")).toBe("deny");
   });
 
-  it("implementer edit allow, shell ask, git status allow", () => {
+  it("implementer edit allow, every shell command ask", () => {
     const rules = rulesFor("implementer");
     expect(evaluate(rules, "edit", "src/a.ts")).toBe("allow");
     expect(evaluate(rules, "shell", "rm -rf x")).toBe("ask");
-    expect(evaluate(rules, "shell", "git status")).toBe("allow");
-    expect(evaluate(rules, "shell", "git diff HEAD")).toBe("allow");
-    expect(evaluate(rules, "shell", "git log -1")).toBe("allow");
+    // No automatic shell allows (ledger R15): a chained command must not ride a git prefix.
+    for (const cmd of ["git status", "git diff HEAD", "git log -1", "git status; rm -rf x"])
+      expect(evaluate(rules, "shell", cmd)).toBe("ask");
+    expect(rules.filter((r) => r.action === "shell")).toEqual([{ action: "shell", resource: "*", effect: "ask" }]);
     for (const a of ["execute", "subagent", "freedom_prepare_session", "external_directory", "webfetch", "websearch", "acme_mcp_tool"])
       expect(evaluate(rules, a, "x")).toBe("deny");
   });
