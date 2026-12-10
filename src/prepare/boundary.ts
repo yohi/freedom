@@ -37,6 +37,11 @@ export function checkDirectory(input: BoundaryInput, fs: FsPort): BoundaryResult
   if (dir === undefined) return fail("DIR_NOT_FOUND", resolvedInput, "directory does not exist");
   if (!fs.isDirectory(dir)) return fail("NOT_A_DIRECTORY", dir, "path is not a directory");
 
+  const isAbs = (v: unknown): v is string => typeof v === "string" && v !== "" && path.posix.isAbsolute(v);
+  if (!isAbs(input.callerDirectory) || !isAbs(input.canonicalDirectory)) {
+    return fail("DIR_NOT_ALLOWED", dir, "caller/canonical directory is not an absolute path");
+  }
+
   const caller = fs.realpath(path.posix.resolve(input.callerDirectory));
   const canonical = fs.realpath(path.posix.resolve(input.canonicalDirectory));
   if (caller === undefined) return fail("DIR_NOT_ALLOWED", dir, "caller directory cannot be resolved");

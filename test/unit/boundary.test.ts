@@ -126,4 +126,10 @@ describe("checkDirectory precedence", () => {
     expect(code(runL({ callerDirectory: "/missing" }))).toBe("DIR_NOT_ALLOWED");
     expect(code(runL({ canonicalDirectory: "/missing" }))).toBe("DIR_NOT_ALLOWED");
   });
+  it("fails closed when caller is empty or canonical is relative", () => {
+    expect(code(runL({ callerDirectory: "" }))).toBe("DIR_NOT_ALLOWED");
+    expect(code(runL({ canonicalDirectory: "w/main" }))).toBe("DIR_NOT_ALLOWED");
+  });
+  it("allowlisted descendant of caller that is not a worktree root", () =>
+    expect(code(run({ directory: "/r/src", allowedDirectories: ["/r/src"] }))).toBe("DIR_PARENT_CHECKOUT"));
 });
