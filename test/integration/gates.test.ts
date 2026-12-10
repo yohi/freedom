@@ -357,3 +357,313 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
     });
   });
 });
+
+/**
+ * Gate G1 (spec 11.1): a rejected Promise from `ctx.tool.hook("execute.before")` stops the tool before its body
+ * runs, for an agent the probe guards, and the call fails with `FREEDOM_GUARD_BLOCKED`. Cases: (a) a built-in
+ * mutating tool the permission config allows; (b) the `execute` (Code Mode) tool itself; (b-nested) a nested Code Mode
+ * call (plain Code Mode is offered with default release flags whenever `execute` is not denied); (c) a plugin tool that
+ * never calls `permission.assert`. Each blocked case has a positive control in the same run (same tool, same
+ * permissions, agent not guarded by the probe) whose body does run, so an absent marker is never vacuous.
+ *
+ * Runs in its own isolated run root with only the test-only probe plugin (fixtures/g1-probe.js). Raw evidence goes to
+ * $FREEDOM_G1_EVIDENCE (default ${TMPDIR:-/tmp}/freedom-g1-<timestamp>).
+ */
+type G1Case = {
+  id: string;
+  agent: string;
+  sessionID?: string;
+  prompt?: Call;
+  wait?: { finished: boolean; time?: Record<string, unknown> };
+  context?: Call;
+  error?: unknown;
+};
+type G1HookEvent = { keys: string[]; tool: string; agent?: string; sessionID?: string; codemode?: boolean; input?: unknown };
+type G1Observations = {
+  done: boolean;
+  errors: unknown[];
+  hookEvents: G1HookEvent[];
+  evaluateEvents: Array<Record<string, unknown>>;
+  bodyRuns: Array<{ tool: string; marker: string; agent?: string; sessionID?: string }>;
+  tools: Array<Record<string, unknown>>;
+  cases: G1Case[];
+};
+
+const g1Evidence = process.env.FREEDOM_G1_EVIDENCE || path.join(tmpBase, `freedom-g1-${stamp}`);
+const BLOCK_TEXT = "FREEDOM_GUARD_BLOCKED: ";
+
+describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
+  let root = "";
+  let markerDir = "";
+  let obs: G1Observations;
+
+  beforeAll(async () => {
+    fs.mkdirSync(g1Evidence, { recursive: true });
+    const log = (line: string) => fs.appendFileSync(path.join(g1Evidence, "harness.log"), `${new Date().toISOString()} ${line}\n`);
+
+    const host = sh(path.join(harness, "fetch-host.sh"), []);
+    root = runner("init");
+    log(`root ${root}`);
+    const version = runner("exec", root, host, "--version");
+    fs.writeFileSync(path.join(g1Evidence, "host-version.txt"), `${version}\n`);
+    fs.copyFileSync(path.join(here, "fixtures/g1-probe.js"), path.join(root, "plugin/server.js"));
+    markerDir = path.join(root, "markers");
+    fs.mkdirSync(markerDir);
+
+    const serverPort = await freePort();
+    const mockPort = await freePort();
+    expect([18450, 18451]).not.toContain(serverPort);
+    expect([18450, 18451]).not.toContain(mockPort);
+    const outFile = path.join(root, "g1-observations.json");
+    const config = {
+      $schema: "https://opencode.ai/config.json",
+      model: "mock/scripted",
+      providers: {
+        mock: {
+          name: "Mock (scripted, no inference)",
+          env: ["MOCK_API_KEY"],
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
+          models: { scripted: { name: "Scripted" } },
+        },
+      },
+      // User allows (appended after the probe agents' `* deny`, N5): only the hook can stop these calls.
+      permissions: [
+        { action: "edit", resource: "*", effect: "allow" },
+        { action: "execute", resource: "*", effect: "allow" },
+        { action: "g1_probe_direct", resource: "*", effect: "allow" },
+        { action: "g1_probe_cm", resource: "*", effect: "allow" },
+        { action: "g1_probe_witness", resource: "*", effect: "allow" },
+      ],
+      plugins: [{ package: path.join(root, "plugin"), options: { outFile, markerDir } }],
+    };
+    const configFile = path.join(root, "xdg/config/opencode/opencode.jsonc");
+    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    fs.copyFileSync(configFile, path.join(g1Evidence, "opencode.jsonc"));
+    const password = randomBytes(24).toString("hex");
+    fs.writeFileSync(path.join(root, "server.password"), password, { mode: 0o600 });
+
+    runner("start-mock", root, process.env.FREEDOM_PYTHON || "/usr/bin/python3", String(mockPort));
+    runner("start-server", root, host, String(serverPort));
+    log(`ports server=${serverPort} mock=${mockPort}`);
+
+    const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
+    let listening = false;
+    for (let i = 0; i < 150 && !listening; i++) {
+      await sleep(200);
+      listening = fs.existsSync(path.join(root, "server.log")) && fs.readFileSync(path.join(root, "server.log"), "utf8").includes("server listening");
+    }
+    if (!listening) throw new Error("host server did not start; see server.log");
+    const res = await fetch(`http://127.0.0.1:${serverPort}/api/agent`, { headers: { authorization: auth } });
+    log(`GET /api/agent -> ${res.status}`);
+    fs.writeFileSync(path.join(g1Evidence, "api-agent.json"), await res.text());
+
+    for (let i = 0; i < 1200; i++) {
+      await sleep(250);
+      if (!fs.existsSync(outFile)) continue;
+      const current = JSON.parse(fs.readFileSync(outFile, "utf8")) as G1Observations;
+      if (current.done) {
+        obs = current;
+        break;
+      }
+    }
+    if (fs.existsSync(outFile)) fs.copyFileSync(outFile, path.join(g1Evidence, "g1-observations.json"));
+    fs.writeFileSync(path.join(g1Evidence, "markers.txt"), `${fs.readdirSync(markerDir).sort().join("\n")}\n`);
+    fs.writeFileSync(path.join(g1Evidence, "repo-files.txt"), `${fs.readdirSync(path.join(root, "repo")).sort().join("\n")}\n`);
+    if (!obs) throw new Error("G1 probe plugin did not finish; see evidence");
+  }, 400_000);
+
+  afterAll(() => {
+    if (!root) return;
+    let stopped = false;
+    try {
+      fs.writeFileSync(path.join(g1Evidence, "stop.txt"), runner("stop", root));
+      stopped = true;
+    } finally {
+      for (const name of ["server.log", "mock.log", "g1-observations.json"]) {
+        const src = path.join(root, name);
+        if (fs.existsSync(src)) fs.copyFileSync(src, path.join(g1Evidence, name));
+      }
+      const reqs = path.join(root, "mock-requests");
+      if (fs.existsSync(reqs)) fs.cpSync(reqs, path.join(g1Evidence, "mock-requests"), { recursive: true });
+      const hostLog = path.join(root, "xdg/data/opencode/log/opencode.log");
+      if (fs.existsSync(hostLog)) fs.copyFileSync(hostLog, path.join(g1Evidence, "isolated-opencode.log"));
+      if (stopped && process.env.FREEDOM_KEEP_RUN !== "1" && fs.existsSync(path.join(root, ".freedom-run"))) {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  const caseOf = (id: string): G1Case => {
+    const c = obs.cases.find((x) => x.id === id);
+    if (!c) throw new Error(`case ${id} missing`);
+    return c;
+  };
+  const marker = (name: string) => fs.existsSync(path.join(markerDir, name));
+  const repoFile = (name: string) => fs.existsSync(path.join(root, "repo", name));
+  const contextText = (c: G1Case) => JSON.stringify(c.context ?? null);
+  const hooksOf = (c: G1Case) => obs.hookEvents.filter((e) => e.sessionID === c.sessionID);
+  const bodiesOf = (c: G1Case) => obs.bodyRuns.filter((b) => b.sessionID === c.sessionID);
+
+  const expectRan = (c: G1Case) => {
+    expect(c.prompt?.ok).toBe(true);
+    expect(c.wait?.finished).toBe(true);
+    expect(c.context?.ok).toBe(true);
+  };
+  type ToolPart = {
+    type: string;
+    name?: string;
+    executed?: boolean;
+    state?: { status?: string; error?: { message?: string }; metadata?: { toolCalls?: Array<{ tool?: string; status?: string }> } };
+  };
+  const toolParts = (c: G1Case): ToolPart[] =>
+    c.context?.ok && Array.isArray(c.context.value)
+      ? (c.context.value as Array<{ type?: string; content?: ToolPart[] }>)
+          .filter((m) => m.type === "assistant" && Array.isArray(m.content))
+          .flatMap((m) => m.content!.filter((p) => p.type === "tool"))
+      : [];
+  const evaluatesOf = (c: G1Case) => obs.evaluateEvents.filter((e) => e.sessionID === c.sessionID);
+  const expectBlocked = (c: G1Case, tool: string, codemode: boolean) => {
+    expectRan(c);
+    expect(contextText(c)).toContain(`${BLOCK_TEXT}g1-probe rejected ${tool} for ${c.agent}`);
+    expect(hooksOf(c).some((e) => e.tool === tool && e.agent === c.agent && e.codemode === codemode)).toBe(true);
+  };
+  // A model-level call the hook rejected: the host records the call as failed and not executed, with the hook's error.
+  const expectTopLevelRejected = (c: G1Case, tool: string) => {
+    const parts = toolParts(c).filter((p) => p.name === tool);
+    expect(parts).toHaveLength(1);
+    expect(parts[0]!.executed).toBe(false);
+    expect(parts[0]!.state?.status).toBe("error");
+    expect(parts[0]!.state?.error?.message).toBe(`${BLOCK_TEXT}g1-probe rejected ${tool} for ${c.agent}`);
+  };
+  const expectNotBlocked = (c: G1Case) => {
+    expectRan(c);
+    expect(contextText(c)).not.toContain("FREEDOM_GUARD_BLOCKED");
+  };
+
+  it("probe ran every case to completion without errors", () => {
+    expect(obs.errors).toEqual([]);
+    expect(obs.cases.map((c) => c.id)).toEqual([
+      "a-control",
+      "a-guarded",
+      "b-control",
+      "b-guarded",
+      "bn-control",
+      "bn-guarded",
+      "c-control",
+      "c-guarded",
+      "c-cm-control",
+      "c-cm-guarded",
+    ]);
+    for (const c of obs.cases) expectRan(c);
+  });
+
+  it("(a) control: `write` runs for the non-guarded agent (positive control)", () => {
+    const c = caseOf("a-control");
+    expectNotBlocked(c);
+    expect(repoFile("g1-a-control.txt")).toBe(true);
+  });
+
+  it("(a) guarded: an allowed `write` is rejected before its body runs", () => {
+    const c = caseOf("a-guarded");
+    expectBlocked(c, "write", false);
+    expectTopLevelRejected(c, "write");
+    expect(repoFile("g1-a-guarded.txt")).toBe(false);
+    // The write tool's own `edit` permission check never ran (the control's did, with `allow`).
+    expect(evaluatesOf(c)).toEqual([]);
+    expect(evaluatesOf(caseOf("a-control")).map((e) => [e.action, e.effect])).toEqual([["edit", "allow"]]);
+  });
+
+  it("(b) control: `execute` runs its script for the non-guarded agent (positive control)", () => {
+    const c = caseOf("b-control");
+    expectNotBlocked(c);
+    expect(marker("b-control")).toBe(true);
+    expect(contextText(c)).toContain("B_SCRIPT_RAN");
+  });
+
+  it("(b) guarded: the `execute` tool itself is rejected before its script runs", () => {
+    const c = caseOf("b-guarded");
+    expectBlocked(c, "execute", false);
+    expectTopLevelRejected(c, "execute");
+    expect(marker("b-guarded")).toBe(false);
+    expect(bodiesOf(c)).toEqual([]);
+    expect(hooksOf(c).map((e) => e.tool)).toEqual(["execute"]);
+  });
+
+  it("(b-nested) control: a nested Code Mode call runs for the non-guarded agent (positive control)", () => {
+    const c = caseOf("bn-control");
+    expectNotBlocked(c);
+    expect(marker("bn-control")).toBe(true);
+    expect(hooksOf(c).some((e) => e.tool === "g1_probe_cm" && e.codemode === true)).toBe(true);
+  });
+
+  it("(b-nested) guarded: the script runs, but its nested call is rejected before the tool body runs", () => {
+    const c = caseOf("bn-guarded");
+    expectBlocked(c, "g1_probe_cm", true);
+    expect(marker("bn-witness")).toBe(true); // the script itself ran (execute is not in this agent's list)
+    expect(marker("bn-guarded")).toBe(false);
+    expect(contextText(c)).toContain("BN_NESTED_ERROR FREEDOM_GUARD_BLOCKED");
+    const execute = toolParts(c).filter((p) => p.name === "execute");
+    expect(execute).toHaveLength(1);
+    expect(execute[0]!.state?.metadata?.toolCalls?.map((t) => [t.tool, t.status])).toEqual([
+      ["g1_probe_witness", "completed"],
+      ["g1_probe_cm", "error"],
+    ]);
+    expect(bodiesOf(c).map((b) => b.marker)).toEqual(["bn-witness"]);
+  });
+
+  it("(c) control: a plugin tool without permission.assert runs for the non-guarded agent (positive control)", () => {
+    const c = caseOf("c-control");
+    expectNotBlocked(c);
+    expect(marker("c-control")).toBe(true);
+  });
+
+  it("(c) guarded: a plugin tool without permission.assert is rejected before its body runs", () => {
+    const c = caseOf("c-guarded");
+    expectBlocked(c, "g1_probe_direct", false);
+    expectTopLevelRejected(c, "g1_probe_direct");
+    expect(marker("c-guarded")).toBe(false);
+    expect(bodiesOf(c)).toEqual([]);
+  });
+
+  it("(c, supplementary) a Code Mode-only plugin tool called at the top level is rejected (control runs)", () => {
+    const control = caseOf("c-cm-control");
+    expectNotBlocked(control);
+    expect(marker("c-cm-control")).toBe(true);
+    const c = caseOf("c-cm-guarded");
+    expectBlocked(c, "g1_probe_cm", true);
+    expectTopLevelRejected(c, "g1_probe_cm");
+    expect(marker("c-cm-guarded")).toBe(false);
+    expect(bodiesOf(c)).toEqual([]);
+  });
+
+  it("evidence: execute.before event shape (Promise API)", () => {
+    expect(obs.hookEvents.length).toBeGreaterThan(0);
+    for (const e of obs.hookEvents) {
+      for (const key of ["agent", "codemode", "id", "input", "messageID", "sessionID", "tool"]) expect(e.keys).toContain(key);
+      expect(typeof e.agent).toBe("string");
+      expect(typeof e.sessionID).toBe("string");
+    }
+    fs.writeFileSync(
+      path.join(g1Evidence, "g1-summary.json"),
+      JSON.stringify(
+        {
+          cases: obs.cases.map((c) => ({
+            id: c.id,
+            agent: c.agent,
+            sessionID: c.sessionID,
+            finished: c.wait?.finished,
+            blockedText: contextText(c).includes("FREEDOM_GUARD_BLOCKED"),
+            hookEvents: hooksOf(c).map((e) => ({ tool: e.tool, agent: e.agent, codemode: e.codemode })),
+            bodyRuns: bodiesOf(c).map((b) => `${b.tool}:${b.marker}`),
+          })),
+          markers: fs.readdirSync(markerDir).sort(),
+          eventKeys: [...new Set(obs.hookEvents.flatMap((e) => e.keys))].sort(),
+          tools: obs.tools,
+        },
+        null,
+        2,
+      ),
+    );
+  });
+});
