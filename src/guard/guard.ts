@@ -43,7 +43,12 @@ const TOOL_ALLOWLIST: Readonly<Record<Role, ReadonlySet<string>>> = Object.freez
   "read-only": allowlistFor("read-only"),
 });
 
-const RANK: Readonly<Record<Effect, number>> = Object.freeze({ allow: 0, ask: 1, deny: 2 });
+/** A `Map`, not an object: inherited keys such as "constructor" must not look like known effects. */
+const RANK: ReadonlyMap<string, number> = new Map([
+  ["allow", 0],
+  ["ask", 1],
+  ["deny", 2],
+]);
 
 export function classify(agentID: string | undefined): Identity {
   if (typeof agentID !== "string" || agentID === "") return { kind: "UNIDENTIFIED" };
@@ -69,6 +74,8 @@ export function guardedRole(identity: Identity, state: (id: string) => AgentStat
 
 /** The effect a guarded agent may get at most. `received` is returned when the guard has nothing to tighten. */
 function guardedTarget(id: string, role: Role, action: string, received: Effect): { effect: Effect; message?: string } {
+  // An effect outside allow/ask/deny cannot be reasoned about: a guarded agent gets deny (fail-closed).
+  if (!RANK.has(received)) return { effect: "deny", message: `Freedom: ${id} received an unrecognised permission effect` };
   if (!ceilingFor(role).has(action)) return { effect: "deny", message: `Freedom: ${id} may not ${action}` };
   if (role === "implementer" && action === "shell" && received === "allow") {
     return { effect: "ask", message: `Freedom: ${id} requires approval for shell` };
@@ -108,8 +115,9 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
     } catch {
       target = UNIDENTIFIED_TARGET(received);
     }
-    const before = RANK[received];
-    const tighter = before === undefined ? target.effect === "deny" : RANK[target.effect] > before;
+    const before = RANK.get(received);
+    const after = RANK.get(target.effect);
+    const tighter = before === undefined ? target.effect === "deny" : after !== undefined && after > before;
     if (!tighter) return;
     event.effect = target.effect;
     if (target.message !== undefined) event.message = target.message;
@@ -124,6 +132,9 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
  * to nested Code Mode calls (`codemode: true`).
  */
 export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps): Promise<void> {
+  if (typeof event !== "object" || event === null) {
+    throw new FreedomError("GUARD_BLOCKED", "tool call event is malformed", {});
+  }
   const identity = classify(event.agent);
   const tool = event.tool;
   if (identity.kind === "UNIDENTIFIED") {

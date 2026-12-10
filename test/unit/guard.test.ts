@@ -326,3 +326,30 @@ describe("installGuard", () => {
     expect(log).toEqual(["dispose:permission"]);
   });
 });
+
+describe("fail-closed on malformed input", () => {
+  const bogus = ["constructor", "toString", "__proto__", "hasOwnProperty", "", "ALLOW"] as unknown as Effect[];
+
+  it.each(bogus)("treats unknown received effect %j as deny for a guarded agent", async (value) => {
+    const e = evalEvent({ agent: "freedom/andrew", action: "read", effect: value });
+    await onEvaluate(e, deps("VERIFIED"));
+    expect(e.effect).toBe("deny");
+  });
+
+  it.each(bogus)("never loosens an unknown effect %j for a non-Freedom agent", async (value) => {
+    const e = evalEvent({ agent: "other", action: "read", effect: value });
+    await onEvaluate(e, deps("VERIFIED"));
+    expect(e.effect).toBe(value);
+  });
+
+  it.each(bogus)("leaves unknown effect %j unchanged when identity is unconfirmed", async (value) => {
+    const e = evalEvent({ action: "read", effect: value });
+    await onEvaluate(e, deps("VERIFIED"));
+    expect(e.effect).toBe(value); // nothing to tighten for an unconfirmed identity; never loosened
+  });
+
+  it.each([null, undefined, 42, "x", []] as unknown[])("onExecuteBefore rejects malformed event %j with GUARD_BLOCKED", async (bad) => {
+    const err = await expectBlocked(onExecuteBefore(bad as ExecuteBeforeEvent, deps("VERIFIED")));
+    expect(err.code).toBe("GUARD_BLOCKED");
+  });
+});
