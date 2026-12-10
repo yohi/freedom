@@ -1,0 +1,132 @@
+# Freedom
+
+Freedom is an OpenCode plugin. This README covers the **Agent Library MVP**
+only. It is **not** the full MVP: Session Preparation is on hold (see
+[Gate results](#gate-results)). Founding intent:
+[Issue #1](https://github.com/yohi/freedom/issues/1).
+
+Design: [docs/superpowers/specs/2026-12-11-freedom-mvp-design.md][spec].
+
+## Purpose
+
+The Agent Library MVP registers three namespaced subagents:
+
+- `freedom/kira`: implementer (read, edit, shell with approval).
+- `freedom/andrew`: read-only.
+- `freedom/meyrin`: read-only.
+
+Each has role-based permissions enforced by the Permission Guard. No model is
+fixed, so the host's model selection applies. It works without Justice.
+
+## Status
+
+- Pre-release. Not published to npm. `package.json` has `private: true`.
+- License: the `LICENSE` file is MIT from the initial commit, but the spec
+  says the Owner must confirm the license before publication.
+
+## Install
+
+Not performed yet. Once published, pin an exact version:
+
+```sh
+opencode plugin add @yohi/freedom@<exact version>
+```
+
+or add a `plugins` entry in the OpenCode configuration.
+
+- Supported host: OpenCode v2.5.1 only. v2.3.2 and v2.4.2 are unsupported.
+  Only Linux x64 was tested.
+- Options: only `allowedDirectories` exists. It is validated, but has no
+  effect while Session Preparation is on hold.
+- Unknown option keys: Freedom logs an error and registers nothing.
+- No option widens permissions, disables the guard, or enables Session
+  Preparation.
+
+## Usage
+
+Call the agents through the native `subagent` tool. Native running,
+background execution, notifications, cancellation, and model selection all
+come from the host.
+
+## Permissions
+
+Summary of the Permission Matrix ([spec section 7][spec]). Rules are
+last-match-wins, and the baseline is `* deny`.
+
+| Action | `freedom/kira` | `freedom/andrew`, `freedom/meyrin` |
+| --- | --- | --- |
+| `read`, `glob`, `grep` | allow | allow |
+| `read` `*.env`, `*.env.*` | ask | ask |
+| `read` `*.env.example` | allow | allow |
+| `edit` | allow | deny |
+| `shell` | ask (capped by guard) | deny |
+| `question`, `skill` | allow | allow |
+| `external_directory`, `execute`, `subagent` | deny | deny |
+| `freedom_prepare_session` | deny | deny |
+| `webfetch`, `websearch` | deny | deny |
+| MCP and other plugin tools | deny | deny |
+
+Ceilings (the guard's allowed-action set):
+
+- implementer: `read`, `glob`, `grep`, `edit`, `shell`, `question`, `skill`
+- read-only: `read`, `glob`, `grep`, `question`, `skill`
+
+kira's `shell` is `ask`. There is no automatic shell allow. The guard caps it
+at `ask`, so even a global `shell *` allow still yields an approval request
+(observed in acceptance).
+
+### Permission Guard
+
+- `evaluate` hook: tighten-only. Actions outside the ceiling become `deny`,
+  and a kira `shell` `allow` becomes `ask`. It never makes a result more
+  permissive.
+- `execute.before` hook: a tool outside the role's allowlist is rejected.
+  This blocks tools that skip permission checks, including Code Mode calls.
+- Identity classes: `FREEDOM` (guarded), `NON_FREEDOM` (not affected), and
+  `UNIDENTIFIED` (an `allow` becomes `ask`; `execute.before` blocks).
+
+## Gate results
+
+| Gate | Result |
+| --- | --- |
+| G1: guard blocking through `execute.before` | PASS |
+| G2: disposal after a collision | PASS |
+| G3: idleness signal | FAIL |
+
+G3 failed because a prompt the host accepted but has not started is
+indistinguishable from a never-prompted child session. Session Preparation
+(`freedom_prepare_session`) and the handoff re-check are therefore on HOLD.
+The code is in the repository but is not registered.
+
+## Limits
+
+See [spec section 13][spec].
+
+- N1-N10 are host internals, re-checked on every OpenCode upgrade.
+- `VERIFIED` means definition integrity, not origin authentication.
+  Permission-only collisions are undetectable.
+- Resource-level defaults (for example the `.env` ask) can be widened by user
+  rules within the ceiling.
+- Read-only is not a sandbox. Approved kira shell commands run with the
+  user's OS rights.
+- A plugin hook registered after Freedom may rewrite `event.tool` after the
+  guard check. This is host behavior outside Freedom's control.
+- After the `agent.updated` stream is lost, Freedom stays fail-closed until
+  restart.
+- Absent-agent detection depends on the host's error text.
+- MCP paths and real-LLM usefulness were not exercised.
+
+## Development
+
+```sh
+bun install --frozen-lockfile
+bun run test
+bun run typecheck
+bun run build
+FREEDOM_INTEGRATION=1 bun run test:integration
+```
+
+The integration suite runs in an isolated `env -i` environment with a mock
+LLM. It downloads the pinned v2.5.1 tarball and checks its SHA-256.
+
+[spec]: docs/superpowers/specs/2026-12-11-freedom-mvp-design.md
