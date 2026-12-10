@@ -67,15 +67,28 @@ export async function runPreparation(input: PrepareInput, ports: PreparePorts): 
   const { callerID, callerAgent, agent } = input;
 
   // VALIDATING
-  if (callerAgent === undefined || ports.isCatalogAgent(callerAgent)) {
+  const catalog = (id: string, onThrow: boolean): boolean => {
+    try {
+      return ports.isCatalogAgent(id);
+    } catch {
+      return onThrow;
+    }
+  };
+  // A throwing isCatalogAgent fails closed: caller treated as forbidden, requested agent as unknown.
+  if (callerAgent === undefined || catalog(callerAgent, true)) {
     throw reject("CALLER_FORBIDDEN", "caller is not allowed to prepare sessions", "caller is a Freedom agent or unidentified", {
       callerAgent,
     });
   }
-  if (!ports.isCatalogAgent(agent)) {
+  if (!catalog(agent, false)) {
     throw reject("AGENT_UNKNOWN", `unknown agent: ${agent}`, "agent is not in the catalog", { agent });
   }
-  const status = await ports.agentStatus(agent);
+  let status: { state: AgentState; mode?: string };
+  try {
+    status = await ports.agentStatus(agent);
+  } catch (e) {
+    throw reject("AGENT_UNAVAILABLE", `agent status unavailable: ${agent}`, msg(e), { agent });
+  }
   if (status.state === "MISSING") {
     throw reject("AGENT_UNKNOWN", `agent is not registered: ${agent}`, "agent state MISSING", { agent });
   }
@@ -105,7 +118,10 @@ export async function runPreparation(input: PrepareInput, ports: PreparePorts): 
   // CREATING
   let childID: string;
   try {
-    childID = (await ports.createChild({ parentID: callerID, agent, title: input.title ?? `freedom: ${agent}` })).id;
+    const created = await ports.createChild({ parentID: callerID, agent, title: input.title ?? `freedom: ${agent}` });
+    const id: unknown = created?.id;
+    if (typeof id !== "string" || id === "") throw new Error("createChild returned an invalid session id");
+    childID = id;
   } catch (e) {
     throw reject("CREATE_FAILED", "session creation failed", msg(e));
   }
@@ -165,6 +181,7 @@ async function cleanupChild(ports: PreparePorts, childID: string, callerID: stri
   try {
     await ports.remove(childID);
   } catch {
+    // Residual without a re-read: deletion cannot be confirmed safely after a throw.
     return "residual";
   }
   const after = await safeRead(ports, childID);

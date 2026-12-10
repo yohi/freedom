@@ -30,18 +30,22 @@ const ok = (s: SessionView | undefined): SessionRead => ({ ok: true, session: s 
 interface Setup {
   reads?: SessionRead[];
   state?: AgentState;
-  mode?: string;
+  mode?: string | null;
   createThrows?: boolean;
   moveThrows?: boolean;
   recordThrows?: boolean;
   removeThrows?: boolean;
   boundaryThrows?: boolean;
+  statusThrows?: boolean;
+  catalogThrows?: boolean;
+  createId?: unknown;
 }
 
 function harness(s: Setup = {}) {
   const calls: string[] = [];
   const created: Record<string, unknown>[] = [];
   const removed: string[] = [];
+  const statusCalls: string[] = [];
   const recorded: (PrepareResult & { createdAt: number })[] = [];
   const reads = s.reads ?? [ok(child())];
   let i = 0;
@@ -56,7 +60,7 @@ function harness(s: Setup = {}) {
       calls.push("createChild");
       created.push(input as Record<string, unknown>);
       if (s.createThrows) throw new Error("boom create");
-      return { id: CHILD };
+      return { id: ("createId" in s ? s.createId : CHILD) as string };
     },
     async move() {
       calls.push("move");
@@ -83,13 +87,18 @@ function harness(s: Setup = {}) {
       };
     },
     async agentStatus() {
-      return { state: s.state ?? "VERIFIED", mode: s.mode ?? "subagent" };
+      statusCalls.push("agentStatus");
+      if (s.statusThrows) throw new Error("boom status");
+      return { state: s.state ?? "VERIFIED", mode: s.mode === null ? undefined : (s.mode ?? "subagent") };
     },
-    isCatalogAgent: (id) => id.startsWith("freedom/"),
+    isCatalogAgent: (id) => {
+      if (s.catalogThrows) throw new Error("boom catalog");
+      return id.startsWith("freedom/");
+    },
     fs,
     now: () => 1234,
   };
-  return { ports, calls, created, removed, recorded };
+  return { ports, calls, statusCalls, created, removed, recorded };
 }
 
 const input = { callerID: CALLER, callerAgent: "build" as string | undefined, agent: AGENT, directory: DIR };
@@ -127,7 +136,7 @@ describe("runPreparation", () => {
       const e = await fail(h, { callerAgent: "freedom/andrew" });
       expect(e.code).toBe("CALLER_FORBIDDEN");
       expect(e.details.cleanup).toBe("none");
-      expect(h.calls).not.toContain("createChild");
+      expect(h.calls).toEqual([]);
     });
     it("caller undefined (UNIDENTIFIED)", async () => {
       const h = harness();
@@ -140,16 +149,54 @@ describe("runPreparation", () => {
       const e = await fail(h, { agent: "build" });
       expect(e.code).toBe("AGENT_UNKNOWN");
       expect(h.calls).toEqual([]);
+      expect(h.statusCalls).toEqual([]);
+    });
+    it("agentStatus throwing is AGENT_UNAVAILABLE", async () => {
+      const h = harness({ statusThrows: true });
+      const e = await fail(h);
+      expect(e.code).toBe("AGENT_UNAVAILABLE");
+      expect(e.details.cleanup).toBe("none");
+      expect(e.details.agent).toBe(AGENT);
+      expect(String(e.details.reason)).toContain("boom status");
+      expect(h.calls).toEqual([]);
+      expect(h.statusCalls).toEqual(["agentStatus"]);
+    });
+    it("isCatalogAgent throwing fails closed as CALLER_FORBIDDEN", async () => {
+      const h = harness({ catalogThrows: true });
+      const e = await fail(h);
+      expect(e.code).toBe("CALLER_FORBIDDEN");
+      expect(e.details.cleanup).toBe("none");
+      expect(h.calls).toEqual([]);
+    });
+    it("isCatalogAgent throwing for requested agent is AGENT_UNKNOWN", async () => {
+      const h = harness();
+      const orig = h.ports.isCatalogAgent;
+      let n = 0;
+      h.ports.isCatalogAgent = (id) => {
+        if (++n === 2) throw new Error("boom catalog");
+        return orig(id);
+      };
+      const e = await fail(h);
+      expect(e.code).toBe("AGENT_UNKNOWN");
+      expect(h.calls).toEqual([]);
+    });
+    it("VERIFIED with mode undefined is AGENT_NOT_SUBAGENT", async () => {
+      const h = harness({ mode: null });
+      expect((await fail(h)).code).toBe("AGENT_NOT_SUBAGENT");
+      expect(h.calls).toEqual([]);
+      expect(h.statusCalls).toEqual(["agentStatus"]);
     });
     it("agent MISSING", async () => {
       const h = harness({ state: "MISSING" });
       expect((await fail(h)).code).toBe("AGENT_UNKNOWN");
       expect(h.calls).toEqual([]);
+      expect(h.statusCalls).toEqual(["agentStatus"]);
     });
     it("mode primary", async () => {
       const h = harness({ mode: "primary" });
       expect((await fail(h)).code).toBe("AGENT_NOT_SUBAGENT");
       expect(h.calls).toEqual([]);
+      expect(h.statusCalls).toEqual(["agentStatus"]);
     });
     for (const st of ["UNKNOWN", "COLLIDED_PENDING", "COLLIDED_DISPOSED", "UNRESOLVED"] as const) {
       it(`state ${st} is AGENT_UNAVAILABLE`, async () => {
@@ -158,6 +205,7 @@ describe("runPreparation", () => {
         expect(e.code).toBe("AGENT_UNAVAILABLE");
         expect(e.details.cleanup).toBe("none");
         expect(h.calls).toEqual([]);
+      expect(h.statusCalls).toEqual(["agentStatus"]);
       });
     }
     it("boundary failure", async () => {
@@ -185,6 +233,17 @@ describe("runPreparation", () => {
     expect(h.calls).toEqual(["createChild"]);
   });
 
+  for (const bad of [undefined, "", 42]) {
+    it(`create with invalid id ${String(bad)} is CREATE_FAILED`, async () => {
+      const h = harness({ createId: bad });
+      const e = await fail(h);
+      expect(e.code).toBe("CREATE_FAILED");
+      expect(e.details.cleanup).toBe("none");
+      expect(e.details).not.toHaveProperty("sessionID");
+      expect(h.calls).toEqual(["createChild"]);
+    });
+  }
+
   it("move failure cleans up only own child", async () => {
     const h = harness({ moveThrows: true, reads: [ok(child()), ok(undefined)] });
     const e = await fail(h);
@@ -205,7 +264,9 @@ describe("runPreparation", () => {
     });
     it("unresolvable directory fails", async () => {
       const h = harness({ reads: [ok(child({ directory: "/gone" })), ok(child({ directory: "/gone" })), ok(undefined)] });
-      expect((await fail(h)).code).toBe("VERIFY_FAILED");
+      const e = await fail(h);
+      expect(e.code).toBe("VERIFY_FAILED");
+      expect(e.details.cleanup).toBe("removed");
     });
     it("wrong parent residual", async () => {
       const h = harness({ reads: [ok(child({ parentID: "other" }))] });
