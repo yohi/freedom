@@ -14,12 +14,43 @@ export const G3_CONFIRMED = false as boolean;
  * The parts of the plugin context Freedom touches. Spec 4: this module is the only one that touches ctx;
  * every other module (AgentRegistry included) works through `NativePort`.
  */
-export type FreedomContext = Pick<Plugin.Context, "agent" | "event" | "session" | "worktree">;
+export type FreedomContext = Pick<Plugin.Context, "agent" | "event" | "permission" | "session" | "tool" | "worktree">;
 
 /** The SDK's agent editor (`@opencode/plugin` `AgentEditor`), as passed to an `agent.transform` callback. */
 export type AgentEditor = Parameters<Parameters<Plugin.Context["agent"]["transform"]>[0]>[0];
 /** A native registration: `dispose()` withdraws that one contribution. */
 export type NativeRegistration = { readonly dispose: () => Promise<void> };
+
+/**
+ * The `permission.hook("evaluate")` event (`@opencode/plugin` `PermissionEvaluation`). The host passes the same
+ * object to every callback and reads `effect` / `message` back, so callbacks mutate it in place. The host does
+ * not enforce tighten-only, and a rejection here is a host defect (die): callbacks must never throw.
+ */
+export interface EvaluateEvent {
+  readonly sessionID: string;
+  readonly agent?: string;
+  readonly action: string;
+  readonly resources: ReadonlyArray<string>;
+  readonly metadata?: Record<string, unknown>;
+  readonly source?: unknown;
+  effect: "allow" | "ask" | "deny";
+  message?: string;
+}
+
+/**
+ * The `tool.hook("execute.before")` event (`@opencode/plugin` `ToolHooks["execute.before"]`). A rejection
+ * fails that one tool call before its body runs (gate G1). Fires for direct calls, nested Code Mode calls
+ * (`codemode: true`), and unknown or hidden tool names.
+ */
+export interface ExecuteBeforeEvent {
+  tool: string;
+  readonly codemode: boolean;
+  readonly sessionID: string;
+  readonly agent: string;
+  readonly messageID: string;
+  readonly id: string;
+  input: unknown;
+}
 
 /** `agent: undefined` means the read succeeded and the agent is absent. */
 export type AgentRead = { ok: true; agent: AgentView | undefined } | { ok: false; reason: string };
@@ -30,6 +61,10 @@ export interface NativePort {
   /** `ctx.event.subscribe({ types: ["agent.updated"], signal })`. Aborting `signal` closes the stream. */
   agentUpdates(signal: AbortSignal): AsyncIterable<unknown>;
   agentGet(id: string): Promise<AgentRead>;
+  /** `ctx.permission.hook("evaluate", cb)`. */
+  permissionHook(cb: (event: EvaluateEvent) => Promise<void>): Promise<NativeRegistration>;
+  /** `ctx.tool.hook("execute.before", cb)`. */
+  toolHook(cb: (event: ExecuteBeforeEvent) => Promise<void>): Promise<NativeRegistration>;
   sessionGet(id: string): Promise<SessionRead>;
   /** Never passes `location` (N1). Rejects on failure or an invalid id. */
   sessionCreate(i: { parentID: string; agent: string; title: string }): Promise<{ id: string }>;
@@ -133,6 +168,16 @@ export function createNativePort(ctx: FreedomContext): NativePort {
         if (isAgentNotFound(e, id)) return { ok: true, agent: undefined };
         return { ok: false, reason: msg(e) };
       }
+    },
+
+    async permissionHook(cb) {
+      const registration = await ctx.permission.hook("evaluate", (event) => cb(event));
+      return { dispose: () => registration.dispose() };
+    },
+
+    async toolHook(cb) {
+      const registration = await ctx.tool.hook("execute.before", (event) => cb(event));
+      return { dispose: () => registration.dispose() };
     },
 
     async sessionGet(id) {

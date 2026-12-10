@@ -1,0 +1,328 @@
+import { describe, expect, it } from "vitest";
+import { FreedomError } from "../../src/errors.js";
+import {
+  classify,
+  guardedRole,
+  installGuard,
+  onEvaluate,
+  onExecuteBefore,
+  type GuardDeps,
+} from "../../src/guard/guard.js";
+import type { EvaluateEvent, ExecuteBeforeEvent, NativeRegistration } from "../../src/native.js";
+import type { AgentState, SessionRead } from "../../src/prepare/machine.js";
+
+type Effect = EvaluateEvent["effect"];
+
+const STATES: AgentState[] = ["UNKNOWN", "VERIFIED", "MISSING", "COLLIDED_PENDING", "COLLIDED_DISPOSED", "UNRESOLVED"];
+const EFFECTS: Effect[] = ["allow", "ask", "deny"];
+const RANK: Record<Effect, number> = { allow: 0, ask: 1, deny: 2 };
+
+const sessionWith = (agent: string | undefined): SessionRead => ({
+  ok: true,
+  session: { id: "ses_1", ...(agent !== undefined ? { agent } : {}), directory: "/repo", idleness: "UNKNOWN" },
+});
+
+const deps = (
+  state: AgentState | ((id: string) => AgentState) = "VERIFIED",
+  sessionGet: (id: string) => Promise<SessionRead> = async () => ({ ok: false, reason: "no session" }),
+): GuardDeps => ({ state: typeof state === "function" ? state : () => state, sessionGet });
+
+const evalEvent = (over: Partial<EvaluateEvent> & { effect: Effect; action: string }): EvaluateEvent => ({
+  sessionID: "ses_1",
+  resources: ["x"],
+  ...over,
+});
+
+const execEvent = (tool: string, agent: string | undefined, codemode = false): ExecuteBeforeEvent =>
+  ({ tool, agent, codemode, sessionID: "ses_1", messageID: "msg_1", id: "call_1", input: {} }) as ExecuteBeforeEvent;
+
+const expectBlocked = async (p: Promise<void>): Promise<FreedomError> => {
+  const err = await p.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(FreedomError);
+  const fe = err as FreedomError;
+  expect(fe.code).toBe("GUARD_BLOCKED");
+  expect(fe.message.startsWith("FREEDOM_GUARD_BLOCKED: ")).toBe(true);
+  return fe;
+};
+
+describe("classify / guardedRole", () => {
+  it("classifies catalog, non-catalog and missing ids", () => {
+    expect(classify("freedom/kira")).toEqual({ kind: "FREEDOM", id: "freedom/kira" });
+    expect(classify("build")).toEqual({ kind: "NON_FREEDOM", id: "build" });
+    expect(classify("freedom/other")).toEqual({ kind: "NON_FREEDOM", id: "freedom/other" });
+    expect(classify(undefined)).toEqual({ kind: "UNIDENTIFIED" });
+    expect(classify("")).toEqual({ kind: "UNIDENTIFIED" });
+  });
+
+  it("guardedRole follows the 6.4 table", () => {
+    for (const s of STATES) {
+      const role = guardedRole(classify("freedom/andrew"), () => s);
+      expect(role).toBe(s === "COLLIDED_DISPOSED" ? undefined : "read-only");
+    }
+    expect(guardedRole(classify("freedom/kira"), () => "VERIFIED")).toBe("implementer");
+    expect(guardedRole(classify("build"), () => "VERIFIED")).toBeUndefined();
+  });
+});
+
+describe("onEvaluate", () => {
+  it("denies action outside ceiling", async () => {
+    const e = evalEvent({ agent: "freedom/andrew", action: "shell", effect: "allow" });
+    await onEvaluate(e, deps());
+    expect(e.effect).toBe("deny");
+    expect(e.message).toBe("Freedom: freedom/andrew may not shell");
+  });
+
+  it("keeps allowed action", async () => {
+    const e = evalEvent({ agent: "freedom/andrew", action: "read", effect: "ask" });
+    await onEvaluate(e, deps());
+    expect(e.effect).toBe("ask");
+    expect(e.message).toBeUndefined();
+  });
+
+  it("caps implementer shell allow to ask", async () => {
+    const e = evalEvent({ agent: "freedom/kira", action: "shell", effect: "allow" });
+    await onEvaluate(e, deps());
+    expect(e.effect).toBe("ask");
+    expect(e.message).toBe("Freedom: freedom/kira requires approval for shell");
+  });
+
+  it("keeps implementer shell ask", async () => {
+    const e = evalEvent({ agent: "freedom/kira", action: "shell", effect: "ask" });
+    await onEvaluate(e, deps());
+    expect(e.effect).toBe("ask");
+    expect(e.message).toBeUndefined();
+  });
+
+  it("implementer shell deny unchanged", async () => {
+    const e = evalEvent({ agent: "freedom/kira", action: "shell", effect: "deny", message: "user deny" });
+    await onEvaluate(e, deps());
+    expect(e.effect).toBe("deny");
+    expect(e.message).toBe("user deny");
+  });
+
+  it("never loosens", async () => {
+    const agents = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "build", "freedom/other", undefined];
+    const actions = ["read", "edit", "shell", "execute", "subagent", "webfetch", "acme_tool", "external_directory"];
+    for (const agent of agents)
+      for (const state of STATES)
+        for (const action of actions)
+          for (const effect of EFFECTS) {
+            const e = evalEvent({ ...(agent !== undefined ? { agent } : {}), action, effect });
+            await onEvaluate(e, deps(state));
+            const out = e.effect;
+            if (agent === undefined) {
+              expect(out).toBe(effect === "allow" ? "ask" : effect);
+            } else {
+              expect(RANK[out]).toBeGreaterThanOrEqual(RANK[effect]);
+              const tightenedOk = out === effect || out === "deny" || (action === "shell" && effect === "allow" && out === "ask");
+              expect(tightenedOk).toBe(true);
+            }
+          }
+  });
+
+  it("not applied to COLLIDED_DISPOSED", async () => {
+    const e = evalEvent({ agent: "freedom/andrew", action: "shell", effect: "allow" });
+    await onEvaluate(e, deps("COLLIDED_DISPOSED"));
+    expect(e.effect).toBe("allow");
+    expect(e.message).toBeUndefined();
+  });
+
+  it.each(["UNKNOWN", "MISSING", "COLLIDED_PENDING", "UNRESOLVED"] as AgentState[])(
+    "applied to UNKNOWN, MISSING, COLLIDED_PENDING, UNRESOLVED (%s)",
+    async (state) => {
+      const e = evalEvent({ agent: "freedom/meyrin", action: "edit", effect: "allow" });
+      await onEvaluate(e, deps(state));
+      expect(e.effect).toBe("deny");
+      const k = evalEvent({ agent: "freedom/kira", action: "shell", effect: "allow" });
+      await onEvaluate(k, deps(state));
+      expect(k.effect).toBe("ask");
+    },
+  );
+
+  it.each(["build", "freedom/other"])("not applied to NON_FREEDOM (%s)", async (agent) => {
+    const e = evalEvent({ agent, action: "execute", effect: "allow" });
+    await onEvaluate(e, deps());
+    expect(e.effect).toBe("allow");
+    expect(e.message).toBeUndefined();
+  });
+
+  it("evaluate UNIDENTIFIED: allow becomes ask, deny unchanged", async () => {
+    const failing = deps("VERIFIED", async () => ({ ok: false, reason: "boom" }));
+    const a = evalEvent({ action: "read", effect: "allow" });
+    await onEvaluate(a, failing);
+    expect(a.effect).toBe("ask");
+    const d = evalEvent({ action: "read", effect: "deny" });
+    await onEvaluate(d, failing);
+    expect(d.effect).toBe("deny");
+    const q = evalEvent({ action: "read", effect: "ask" });
+    await onEvaluate(q, failing);
+    expect(q.effect).toBe("ask");
+    // A session that exists but has no agent is also UNIDENTIFIED.
+    const n = evalEvent({ action: "read", effect: "allow" });
+    await onEvaluate(n, deps("VERIFIED", async () => sessionWith(undefined)));
+    expect(n.effect).toBe("ask");
+  });
+
+  it("evaluate uses session agent when event.agent absent", async () => {
+    const seen: string[] = [];
+    const d = deps("VERIFIED", async (id) => {
+      seen.push(id);
+      return sessionWith("freedom/andrew");
+    });
+    const e = evalEvent({ sessionID: "ses_42", action: "shell", effect: "allow" });
+    await onEvaluate(e, d);
+    expect(seen).toEqual(["ses_42"]);
+    expect(e.effect).toBe("deny");
+    expect(e.message).toBe("Freedom: freedom/andrew may not shell");
+    // Session agent NON_FREEDOM: untouched.
+    const b = evalEvent({ action: "shell", effect: "allow" });
+    await onEvaluate(b, deps("VERIFIED", async () => sessionWith("build")));
+    expect(b.effect).toBe("allow");
+  });
+
+  it("evaluate never throws", async () => {
+    const throwingSession = deps("VERIFIED", async () => {
+      throw new Error("session exploded");
+    });
+    const a = evalEvent({ action: "read", effect: "allow" });
+    await expect(onEvaluate(a, throwingSession)).resolves.toBeUndefined();
+    expect(a.effect).toBe("ask");
+
+    // state() throwing for a catalog agent: still guarded (fail-closed), still no throw.
+    const throwingState = deps(() => {
+      throw new Error("registry exploded");
+    });
+    const b = evalEvent({ agent: "freedom/andrew", action: "edit", effect: "allow" });
+    await expect(onEvaluate(b, throwingState)).resolves.toBeUndefined();
+    expect(b.effect).toBe("deny");
+
+    // Malformed event objects do not make it throw.
+    await expect(onEvaluate(null as unknown as EvaluateEvent, deps())).resolves.toBeUndefined();
+    const frozen = Object.freeze(evalEvent({ agent: "freedom/andrew", action: "shell", effect: "allow" }));
+    await expect(onEvaluate(frozen, deps())).resolves.toBeUndefined();
+  });
+});
+
+describe("onExecuteBefore", () => {
+  it("execute.before blocks unknown tool for read-only", async () => {
+    const err = await expectBlocked(onExecuteBefore(execEvent("acme_tool", "freedom/andrew"), deps()));
+    expect(err.message).toContain("acme_tool");
+  });
+
+  it("execute.before blocks execute tool for every role", async () => {
+    for (const agent of ["freedom/kira", "freedom/andrew", "freedom/meyrin"])
+      await expectBlocked(onExecuteBefore(execEvent("execute", agent), deps()));
+  });
+
+  it("execute.before allows read", async () => {
+    for (const agent of ["freedom/kira", "freedom/andrew", "freedom/meyrin"])
+      await expect(onExecuteBefore(execEvent("read", agent), deps())).resolves.toBeUndefined();
+  });
+
+  it("execute.before allowlists by role (host tool names)", async () => {
+    const implementer = ["read", "glob", "grep", "edit", "write", "patch", "shell", "question", "skill"];
+    const readOnly = ["read", "glob", "grep", "question", "skill"];
+    const blocked = [
+      "execute",
+      "subagent",
+      "webfetch",
+      "websearch",
+      "opencode_session_rename",
+      "opencode_worktree_create",
+      "classify",
+      "automation_create",
+      "generate_image",
+      "todowrite",
+      "bash",
+      "freedom_prepare_session",
+      "constructor",
+      "__proto__",
+      "",
+    ];
+    for (const tool of implementer)
+      await expect(onExecuteBefore(execEvent(tool, "freedom/kira"), deps())).resolves.toBeUndefined();
+    for (const tool of readOnly)
+      await expect(onExecuteBefore(execEvent(tool, "freedom/andrew"), deps())).resolves.toBeUndefined();
+    for (const tool of ["edit", "write", "patch", "shell"]) await expectBlocked(onExecuteBefore(execEvent(tool, "freedom/meyrin"), deps()));
+    for (const tool of blocked) {
+      await expectBlocked(onExecuteBefore(execEvent(tool, "freedom/kira"), deps()));
+      await expectBlocked(onExecuteBefore(execEvent(tool, "freedom/andrew"), deps()));
+    }
+  });
+
+  it("execute.before blocks nested Code Mode calls the same way", async () => {
+    await expectBlocked(onExecuteBefore(execEvent("acme_tool", "freedom/kira", true), deps()));
+    await expect(onExecuteBefore(execEvent("read", "freedom/kira", true), deps())).resolves.toBeUndefined();
+  });
+
+  it("execute.before follows the 6.4 table", async () => {
+    for (const s of STATES) {
+      const p = onExecuteBefore(execEvent("execute", "freedom/andrew"), deps(s));
+      if (s === "COLLIDED_DISPOSED") await expect(p).resolves.toBeUndefined();
+      else await expectBlocked(p);
+    }
+  });
+
+  it("execute.before ignores NON_FREEDOM agents", async () => {
+    for (const agent of ["build", "freedom/other"])
+      await expect(onExecuteBefore(execEvent("execute", agent), deps())).resolves.toBeUndefined();
+  });
+
+  it("execute.before blocks UNIDENTIFIED", async () => {
+    // Identity from event.agent only: the session lookup is never consulted.
+    let lookups = 0;
+    const d = deps("VERIFIED", async () => {
+      lookups++;
+      return sessionWith("build");
+    });
+    await expectBlocked(onExecuteBefore(execEvent("read", undefined), d));
+    expect(lookups).toBe(0);
+  });
+});
+
+describe("installGuard", () => {
+  const reg = (log: string[], name: string): NativeRegistration => ({
+    dispose: async () => {
+      log.push(`dispose:${name}`);
+    },
+  });
+
+  it("registers evaluate and execute.before through the port", async () => {
+    const log: string[] = [];
+    let evaluateCb: ((e: EvaluateEvent) => Promise<void>) | undefined;
+    let toolCb: ((e: ExecuteBeforeEvent) => Promise<void>) | undefined;
+    const port = {
+      permissionHook: async (cb: (e: EvaluateEvent) => Promise<void>) => {
+        evaluateCb = cb;
+        return reg(log, "permission");
+      },
+      toolHook: async (cb: (e: ExecuteBeforeEvent) => Promise<void>) => {
+        toolCb = cb;
+        return reg(log, "tool");
+      },
+      sessionGet: async () => sessionWith("freedom/andrew"),
+    };
+    const regs = await installGuard(port, { state: () => "VERIFIED" });
+    expect(regs).toHaveLength(2);
+    const e = evalEvent({ action: "shell", effect: "allow" });
+    await evaluateCb!(e);
+    expect(e.effect).toBe("deny");
+    await expectBlocked(toolCb!(execEvent("shell", "freedom/andrew")));
+  });
+
+  it("disposes the evaluate hook when execute.before registration fails", async () => {
+    const log: string[] = [];
+    const port = {
+      permissionHook: async () => reg(log, "permission"),
+      toolHook: async (): Promise<NativeRegistration> => {
+        throw new Error("hook failed");
+      },
+      sessionGet: async () => sessionWith(undefined),
+    };
+    await expect(installGuard(port, { state: () => "VERIFIED" })).rejects.toThrow("hook failed");
+    expect(log).toEqual(["dispose:permission"]);
+  });
+});
