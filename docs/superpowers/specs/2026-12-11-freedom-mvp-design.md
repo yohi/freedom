@@ -6,6 +6,26 @@
 - Evidence: Native capability PoC on OpenCode v2.5.1, run in an isolated environment with a scripted mock LLM
   (artifacts under `/tmp/freedom-research/poc`, summarized in [Evidence](#evidence-and-observed-facts))
 
+## Scope amendment: Agent Library MVP (Owner decision, 2026-12-11)
+
+Gate G3 failed (§11.1). A child session whose prompt the host has accepted but not yet started cannot be
+told apart from a never-prompted child, so `IDLE` cannot be decided safely. The Owner accepted the G3
+FAIL and narrowed the initial release candidate:
+
+- **In scope (Agent Library MVP):** the Agent Library (`freedom/kira`, `freedom/andrew`,
+  `freedom/meyrin`), the role-based permissions, the Permission Guard, native agent registration, the
+  plugin server entry, build, package, tests, and README.
+- **On HOLD (§11.2 G3):** Session Preparation (`freedom_prepare_session`) and the handoff re-check (§8.5).
+  The existing preparation code stays in the repository, but the plugin entry does not register the
+  tool or the handoff hook, and no option can enable them. `G3_CONFIRMED` stays `false`; an accepted but
+  not started prompt is never classified `IDLE`. No waits, polling, queues, or locks are added to work
+  around G3.
+- The Agent Library MVP is not the full MVP described below. §8 and acceptance items 4–8 of §11.3 remain
+  the design of the held feature, not acceptance criteria for this release candidate.
+- **Shell (§7):** kira's automatic `git status*`, `git diff*`, and `git log*` allows are removed, because
+  the host may match a chained command (`git status; rm -rf x`) against them. kira's `shell` is `ask`, and
+  the guard caps it at `ask` so a user or global `allow` cannot skip the explicit approval.
+
 ## 1. Purpose
 
 Freedom MVP adds three things OpenCode V2 does not provide natively, and nothing else:
@@ -232,7 +252,7 @@ last-match-wins. User and global rules come after Freedom's (N5), and the guard 
 | `read` `*.env`, `*.env.*` | ask | ask |
 | `read` `*.env.example` | allow | allow |
 | `edit` (edit, write, patch) | allow | deny |
-| `shell` | ask (allow `git status*`, `git diff*`, `git log*`) | deny |
+| `shell` | ask (capped at ask by the guard) | deny |
 | `question`, `skill` | allow | allow |
 | `external_directory` | deny | deny |
 | `execute` (Code Mode) | deny | deny |
@@ -251,7 +271,8 @@ last-match-wins. User and global rules come after Freedom's (N5), and the guard 
 | Layer | What it guarantees | Can user or global rules override it? |
 | --- | --- | --- |
 | Action ceiling (guard) | No action outside the role's ceiling is allowed for a guarded agent | No. The guard turns such `allow`/`ask` into `deny`. It never turns `deny` into anything else |
-| Resource-level defaults (table above), e.g. kira `shell` ask, the `git status*` allow, `.env` ask | Freedom's defaults only | **Yes.** Later user or global rules (N5) can widen them within the ceiling, for example a global `shell *` allow makes kira's shell `allow`. Not guaranteed |
+| Shell approval cap (guard, implementer) | kira's `shell` is never more permissive than `ask` | No. The guard turns a `shell` `allow` into `ask`, for example when a global `shell *` allow exists |
+| Resource-level defaults (table above), e.g. `.env` ask | Freedom's defaults only | **Yes.** Later user or global rules (N5) can widen them within the ceiling. Not guaranteed |
 | User and global denies | Kept: they come after Freedom's rules, and denies never reach the guard | n/a (they are the user's) |
 
 **Identity resolution** (who is acting).
@@ -273,8 +294,9 @@ fails. Sessions whose identity is confirmed `NON_FREEDOM` are never affected.
 **Guard contract.**
 
 1. `permission.hook("evaluate")`: for a guarded agent, any action outside the ceiling becomes `deny`
-   with the message `Freedom: <id> may not <action>`. Configured denies never reach the hook, and the
-   hook never produces a more permissive effect than it received.
+   with the message `Freedom: <id> may not <action>`. For the implementer role, a `shell` `allow` becomes
+   `ask`. Configured denies never reach the hook, and the hook never produces a more permissive effect
+   than it received.
 2. `tool.hook("execute.before")`: for a guarded agent, a tool whose name is not in the role's tool
    allowlist is rejected (the Promise rejects with `GUARD_BLOCKED`). This covers tools that never call
    `permission.assert` and were made visible by a user allow (N6), including Code Mode nested calls.
@@ -436,8 +458,8 @@ There are no options to allow the parent checkout, change rules, or disable the 
 | Gate | Proves | Evidence today |
 | --- | --- | --- |
 | G1 | A rejection from `execute.before` stops the tool from running for a guarded agent, and the call fails with `GUARD_BLOCKED`: (a) a direct call; (b) the `execute` (Code Mode) tool itself, plus a nested call when Code Mode is reachable with the default release flags (otherwise (b-nested) is recorded `NOT_APPLICABLE`, never enabled by Freedom); (c) a plugin tool that never calls `permission.assert` | Source (N9); runtime **NOT_PROVEN** |
-| G2 | After a config collision, `dispose()` of Freedom's registration leaves the other definition without Freedom's marker or rule prefix | **NOT_PROVEN** (N4 observed; disposal never exercised) |
-| G3 | The meaning of `SessionInfo.time.busy` / `time.idle` for a never-prompted child, a running child, and a finished child, so that `IDLE` can be decided (8.3) | **NOT_PROVEN** (type only) |
+| G2 | After a config collision, `dispose()` of Freedom's registration leaves the other definition without Freedom's marker or rule prefix | **PASS** (isolated run on v2.5.1, 4 runs) |
+| G3 | The meaning of `SessionInfo.time.busy` / `time.idle` for a never-prompted child, a running child, and a finished child, so that `IDLE` can be decided (8.3) | **FAIL** (an accepted but not started prompt looks never-prompted; see the scope amendment) |
 
 ### 11.2 STOP and HOLD on gate failure
 
@@ -451,6 +473,10 @@ acceptance, and no gate is replaced by a weaker check without an Owner decision.
 | G3 | Session Preparation and the handoff re-check (idleness is always `UNKNOWN`), and therefore the release | The tool refuses (`VERIFY_FAILED`) |
 
 ### 11.3 Acceptance (all must pass on v2.5.1)
+
+For the Agent Library MVP, items 1–3 are required, together with: the preparation tool and handoff hook
+are not registered, user denies are kept, and the plugin works without Justice. Items 4–8 belong to the
+held Session Preparation feature.
 
 1. The three agents are listed as subagents, with Freedom's rules first and no `* allow`.
 2. (G2) A config-defined `freedom/meyrin` reaches `COLLIDED_DISPOSED`. Its permissions then contain no
@@ -492,8 +518,8 @@ acceptance, and no gate is replaced by a weaker check without an Owner decision.
 | Item | Impact | Next-step effect | Evidence |
 | --- | --- | --- | --- |
 | Guard blocking through `execute.before` | Blocker if false | Gate G1; on failure, HOLD per §11.2 | Source (N9); runtime NOT_PROVEN |
-| Disposal after a collision | High if false | Gate G2; on failure, HOLD the release (fail-closed interim) | NOT_PROVEN; N4 observed |
-| Idleness signal (`time.busy` / `time.idle`) | High if false | Gate G3; on failure, HOLD Session Preparation | NOT_PROVEN (type only) |
+| Disposal after a collision | High if false | Gate G2; on failure, HOLD the release (fail-closed interim) | G2 PASS; N4 observed |
+| Idleness signal (`time.busy` / `time.idle`) | High | Gate G3 FAIL; Session Preparation and handoff re-check on HOLD | Accepted-but-not-started prompt indistinguishable |
 | `VERIFIED` is definition integrity, not origin authentication; permission-only collisions are undetectable | Medium | Known limit; the ceiling still applies | Design (N4, N5) |
 | Resource-level defaults can be widened by user rules within the ceiling | Medium | Known limit (§7 guarantee scope) | PoC (N5 observed) |
 | No atomic check-then-remove or check-then-handoff | Low–medium | Re-read immediately before acting; residual over deletion | API surface (§5) |

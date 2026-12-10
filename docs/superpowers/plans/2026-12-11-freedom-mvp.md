@@ -10,6 +10,21 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-11-freedom-mvp-design.md`
 
+## Scope amendment: Agent Library MVP (Owner decision, 2026-12-11)
+
+G3 failed (Task 6). Per the spec's scope amendment, the remaining work completes the Agent Library MVP
+only:
+
+- Task 7 continues (G1 first). It also removes kira's `git status*`, `git diff*`, and `git log*` shell
+  allows from the matrix (Task 2) and caps kira's `shell` at `ask` in the guard.
+- Task 8 is on **HOLD**. Nothing in it is implemented.
+- Task 9 registers the agents and the guard only. It does not register `freedom_prepare_session` or the
+  handoff hook, and no option enables them.
+- Task 10 covers spec §11.3 items 1–3 plus the Agent Library MVP checks listed there. Items 4–8 are
+  held.
+- Task 11 describes the Agent Library MVP and the held feature.
+- A test that detects the G3 failure as expected does not make G3 a PASS.
+
 ## Global Constraints
 
 - Host target: OpenCode v2.5.1. Integration artifact: GitHub release `anomalyco/opencode` tag `v2.5.1` (commit `d98c6c183c72d0f9aa66108721b2a27c04936df2`), asset `opencode-linux-x64.tar.gz`. The SHA-256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def` is checked on the **tarball before extraction** (not on the extracted binary).
@@ -314,6 +329,8 @@ test/integration/acceptance.test.ts  spec §11.3 items 1–8 (Task 10)
 
 ### Task 8: Prepare tool, registry, and handoff re-check
 
+> **HOLD (G3 FAIL, Owner decision 2026-12-11).** Not implemented in the Agent Library MVP.
+
 **Files:**
 
 - Create: `src/prepare/registry.ts`, `src/prepare/tool.ts`
@@ -349,6 +366,10 @@ test/integration/acceptance.test.ts  spec §11.3 items 1–8 (Task 10)
 
 ### Task 9: Server entry and build
 
+> **Agent Library MVP:** `setup` is `parseOptions` → `AgentRegistry.register` → `installGuard` only. No
+> `tool.transform`, no handoff hook. The second test becomes `valid options registers agents and guard
+> hooks, and no tool`.
+
 **Files:**
 
 - Create: `src/server.ts`
@@ -369,6 +390,10 @@ test/integration/acceptance.test.ts  spec §11.3 items 1–8 (Task 10)
 - [ ] **Step 5: Commit** `feat: プラグインエントリを追加`
 
 ### Task 10: Isolated integration acceptance
+
+> **Agent Library MVP:** items 1–3 only (item 2 asserts that preparation is not offered instead of a
+> refusal), plus: `freedom_prepare_session` absent, user deny kept, no other plugin installed. Items
+> 4–8 are held.
 
 **Files:**
 
