@@ -1,0 +1,170 @@
+import type { Plugin } from "@opencode/plugin";
+import type { AgentView } from "./agents/integrity.js";
+import type { Rule } from "./guard/matrix.js";
+import type { Idleness, SessionRead, SessionView } from "./prepare/machine.js";
+
+/**
+ * Gate G3 (spec 11.1): the meaning of `SessionInfo.time.busy` / `time.idle` is NOT_PROVEN. While this is
+ * `false`, `sessionGet` never reports `IDLE` (spec 8.3). Only Task 6 Step 5 may flip it, together with the
+ * time rule in `idleFromTime` and a unit test for that rule.
+ */
+export const G3_CONFIRMED = false as boolean;
+
+/** The parts of the plugin context Freedom touches. This module is the only one that calls them. */
+export type FreedomContext = Pick<Plugin.Context, "agent" | "event" | "session" | "worktree">;
+
+/** `agent: undefined` means the read succeeded and the agent is absent. */
+export type AgentRead = { ok: true; agent: AgentView | undefined } | { ok: false; reason: string };
+
+export interface NativePort {
+  agentGet(id: string): Promise<AgentRead>;
+  sessionGet(id: string): Promise<SessionRead>;
+  /** Never passes `location` (N1). Rejects on failure or an invalid id. */
+  sessionCreate(i: { parentID: string; agent: string; title: string }): Promise<{ id: string }>;
+  sessionMove(id: string, directory: string): Promise<void>;
+  sessionRemove(id: string): Promise<void>;
+  worktreeRoots(projectID: string): Promise<string[]>;
+  projectOf(sessionID: string): Promise<string>;
+}
+
+const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+const isStr = (v: unknown): v is string => typeof v === "string";
+const optStr = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
+
+/**
+ * core/src/plugin/host.ts `agent.get` fails with a plain `Error("Agent not found: <id>")` when the agent is
+ * absent; no tag exists. Only that exact message is treated as "absent"; anything else is a failed read.
+ */
+const isAgentNotFound = (e: unknown, id: string): boolean => e instanceof Error && e.message === `Agent not found: ${id}`;
+
+/** core/src/session/session.ts `get` fails with `Session.NotFoundError` (Schema.TaggedError) when absent. */
+const isSessionNotFound = (e: unknown): boolean => isObj(e) && e._tag === "Session.NotFoundError";
+
+function toRules(v: unknown): Rule[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: Rule[] = [];
+  for (const r of v) {
+    if (!isObj(r) || !isStr(r.action) || !isStr(r.resource)) return undefined;
+    if (r.effect !== "allow" && r.effect !== "ask" && r.effect !== "deny") return undefined;
+    out.push({ action: r.action, resource: r.resource, effect: r.effect });
+  }
+  return out;
+}
+
+function toAgentView(id: string, data: unknown): AgentView | undefined {
+  if (!isObj(data) || data.id !== id || !isStr(data.mode)) return undefined;
+  if (!optStr(data.description) || !optStr(data.system)) return undefined;
+  const permissions = toRules(data.permissions);
+  if (permissions === undefined) return undefined;
+  return { id, description: data.description, system: data.system, mode: data.mode, permissions };
+}
+
+/** Spec 8.3 user/assistant evidence. Control entries (location-switched, agent-selected, ...) are not. */
+const hasConversation = (messages: unknown): boolean | undefined => {
+  if (!Array.isArray(messages)) return undefined;
+  return messages.some((m) => isObj(m) && (m.type === "user" || m.type === "assistant"));
+};
+
+/**
+ * Time-based classification under the semantics confirmed by gate G3. Not confirmed yet: returns UNKNOWN.
+ * Step 5 encodes the observed rule here (and only then may it return IDLE or ACTIVE).
+ */
+function idleFromTime(_time: unknown): Idleness {
+  return "UNKNOWN";
+}
+
+async function classify(ctx: FreedomContext, sessionID: string, time: unknown): Promise<Idleness> {
+  let conversation: boolean | undefined;
+  try {
+    conversation = hasConversation(await ctx.session.context({ sessionID }));
+  } catch {
+    return "UNKNOWN";
+  }
+  if (conversation === undefined) return "UNKNOWN";
+  // ACTIVE evidence only ever blocks (handoff, deletion), so it is safe to report without G3.
+  if (conversation) return "ACTIVE";
+  // Never IDLE from history alone, and never IDLE while G3 is unconfirmed.
+  if (!G3_CONFIRMED) return "UNKNOWN";
+  return idleFromTime(time);
+}
+
+export function createNativePort(ctx: FreedomContext): NativePort {
+  const readSession = async (sessionID: string): Promise<Record<string, unknown> | undefined> => {
+    try {
+      const info: unknown = await ctx.session.get({ sessionID });
+      if (!isObj(info)) throw new Error("session.get returned a malformed session");
+      return info;
+    } catch (e) {
+      if (isSessionNotFound(e)) return undefined;
+      throw e;
+    }
+  };
+
+  return {
+    async agentGet(id) {
+      try {
+        const out: unknown = await ctx.agent.get({ agentID: id });
+        const view = isObj(out) ? toAgentView(id, out.data) : undefined;
+        if (view === undefined) return { ok: false, reason: "agent.get returned a malformed agent" };
+        return { ok: true, agent: view };
+      } catch (e) {
+        if (isAgentNotFound(e, id)) return { ok: true, agent: undefined };
+        return { ok: false, reason: msg(e) };
+      }
+    },
+
+    async sessionGet(id) {
+      let info: Record<string, unknown> | undefined;
+      try {
+        info = await readSession(id);
+      } catch (e) {
+        return { ok: false, reason: msg(e) };
+      }
+      if (info === undefined) return { ok: true, session: undefined };
+      const location = info.location;
+      if (info.id !== id || !optStr(info.parentID) || !optStr(info.agent) || !isObj(location) || !isStr(location.directory)) {
+        return { ok: false, reason: "session.get returned a malformed session" };
+      }
+      const session: SessionView = {
+        id,
+        ...(info.parentID !== undefined ? { parentID: info.parentID } : {}),
+        ...(info.agent !== undefined ? { agent: info.agent } : {}),
+        directory: location.directory,
+        idleness: await classify(ctx, id, info.time),
+      };
+      return { ok: true, session };
+    },
+
+    async sessionCreate({ parentID, agent, title }) {
+      const created: unknown = await ctx.session.create({ parentID, agent, title });
+      const id = isObj(created) ? created.id : undefined;
+      if (!isStr(id) || id === "") throw new Error("session.create returned an invalid session id");
+      return { id };
+    },
+
+    async sessionMove(id, directory) {
+      await ctx.session.move({ sessionID: id, directory });
+    },
+
+    async sessionRemove(id) {
+      await ctx.session.remove({ sessionID: id });
+    },
+
+    async worktreeRoots(projectID) {
+      const list: unknown = await ctx.worktree.list({ projectID });
+      if (!Array.isArray(list)) throw new Error("worktree.list returned a malformed list");
+      return list.map((w) => {
+        if (!isObj(w) || !isStr(w.directory)) throw new Error("worktree.list returned a malformed entry");
+        return w.directory;
+      });
+    },
+
+    async projectOf(sessionID) {
+      const info = await readSession(sessionID);
+      if (info === undefined) throw new Error(`session not found: ${sessionID}`);
+      if (!isStr(info.projectID) || info.projectID === "") throw new Error("session has no projectID");
+      return info.projectID;
+    },
+  };
+}
