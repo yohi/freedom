@@ -1,0 +1,154 @@
+#!/bin/sh
+# Isolated runner for the Freedom integration harness (spec 11). Derived from the throwaway PoC.
+#
+# Every process runs under `env -i` with PATH=/usr/bin:/bin, a per-run HOME, per-run XDG_* directories and
+# TMPDIR under one `mktemp -d` root, MOCK_API_KEY=dummy-not-a-secret and OPENCODE_DISABLE_AUTOUPDATE=1.
+# Processes are stopped by pidfile only (never `pkill -f`). A pid is signalled only while its environment
+# still carries this run's HOME, so a recycled pid is never touched.
+#
+# Usage:
+#   runner.sh init                          -> prints a new run root
+#   runner.sh exec ROOT CMD [ARG...]        -> runs CMD isolated, cwd ROOT/repo (use for `--version` too)
+#   runner.sh start-mock ROOT PYTHON PORT [DELAY]
+#   runner.sh start-server ROOT BIN PORT    -> password read from ROOT/server.password
+#   runner.sh stop ROOT                     -> stops this run's processes by pid
+set -eu
+
+die() { echo "runner: $*" >&2; exit 2; }
+
+isolated_env() {
+  # $1 = root; prints nothing. Remaining args are executed under env -i.
+  r=$1
+  shift
+  exec env -i \
+    PATH=/usr/bin:/bin \
+    HOME="$r/home" \
+    XDG_CONFIG_HOME="$r/xdg/config" \
+    XDG_DATA_HOME="$r/xdg/data" \
+    XDG_CACHE_HOME="$r/xdg/cache" \
+    XDG_STATE_HOME="$r/xdg/state" \
+    XDG_RUNTIME_DIR="$r/xdg/runtime" \
+    TMPDIR="$r/tmp" \
+    TERM=dumb \
+    LANG=C.UTF-8 \
+    MOCK_API_KEY=dummy-not-a-secret \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
+    "$@"
+}
+
+check_root() {
+  [ -n "${1:-}" ] || die "missing ROOT"
+  [ -f "$1/.freedom-run" ] || die "not a run root: $1"
+}
+
+# True when pid $2 is alive and its environment carries HOME=$1/home.
+owned() {
+  [ -r "/proc/$2/environ" ] || return 1
+  { tr '\0' '\n' < "/proc/$2/environ"; } 2>/dev/null | grep -qxF "HOME=$1/home"
+}
+
+stop_pid() {
+  root=$1
+  pid=$2
+  owned "$root" "$pid" || return 0
+  kill -TERM "$pid" 2>/dev/null || return 0
+  i=0
+  while [ $i -lt 50 ] && owned "$root" "$pid"; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if owned "$root" "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  echo "stopped pid $pid"
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+  init)
+    base="${TMPDIR:-/tmp}"
+    root=$(mktemp -d "$base/freedom-run.XXXXXX")
+    mkdir -p "$root/home" "$root/xdg/config/opencode" "$root/xdg/data" "$root/xdg/cache" \
+      "$root/xdg/state" "$root/xdg/runtime" "$root/tmp" "$root/repo" "$root/plugin"
+    chmod 0700 "$root/xdg/runtime"
+    : > "$root/.freedom-run"
+    (
+      cd "$root/repo"
+      isolated_env "$root" /bin/sh -c '
+        git init -q -b main . &&
+        printf "freedom integration fixture repo\n" > README.md &&
+        git add README.md &&
+        git -c user.name=freedom-test -c user.email=freedom-test@invalid.example commit -q -m init
+      '
+    )
+    echo "$root"
+    ;;
+
+  exec)
+    root=${1:-}
+    check_root "$root"
+    shift
+    [ $# -gt 0 ] || die "missing command"
+    cd "$root/repo"
+    isolated_env "$root" "$@"
+    ;;
+
+  start-mock)
+    root=${1:-}
+    check_root "$root"
+    python=${2:-}
+    port=${3:-}
+    delay=${4:-0}
+    [ -n "$python" ] && [ -n "$port" ] || die "usage: start-mock ROOT PYTHON PORT [DELAY]"
+    here=$(cd "$(dirname "$0")" && pwd)
+    mkdir -p "$root/mock-requests"
+    (
+      cd "$root/tmp"
+      isolated_env "$root" "$python" -I "$here/mock_llm.py" --port "$port" --log-dir "$root/mock-requests" \
+        --delay "$delay"
+    ) < /dev/null > "$root/mock.log" 2>&1 &
+    echo $! > "$root/mock.pid"
+    ;;
+
+  start-server)
+    root=${1:-}
+    check_root "$root"
+    bin=${2:-}
+    port=${3:-}
+    [ -n "$bin" ] && [ -n "$port" ] || die "usage: start-server ROOT BIN PORT"
+    [ -f "$root/server.password" ] || die "missing $root/server.password"
+    password=$(cat "$root/server.password")
+    (
+      cd "$root/repo"
+      isolated_env "$root" OPENCODE_PASSWORD="$password" \
+        "$bin" serve --hostname 127.0.0.1 --port "$port" --print-logs --log-level info
+    ) < /dev/null > "$root/server.log" 2>&1 &
+    echo $! > "$root/server.pid"
+    ;;
+
+  stop)
+    root=${1:-}
+    check_root "$root"
+    for name in server mock; do
+      f="$root/$name.pid"
+      if [ -f "$f" ]; then
+        stop_pid "$root" "$(cat "$f")"
+        rm -f "$f"
+      fi
+    done
+    # Helpers the host spawned for this run (e.g. a pty daemon) carry the same isolated HOME. Stop them by pid.
+    for d in /proc/[0-9]*; do
+      pid=${d#/proc/}
+      [ "$pid" = "$$" ] && continue
+      if owned "$root" "$pid"; then
+        stop_pid "$root" "$pid"
+      fi
+    done
+    ;;
+
+  *)
+    die "unknown command: ${cmd:-<none>}"
+    ;;
+esac
