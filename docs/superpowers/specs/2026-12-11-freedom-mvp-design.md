@@ -26,7 +26,8 @@ parallelism, model selection) stays native.
 - Delegate to a specialist subagent in a different worktree without any work happening in the parent
   checkout.
 - Read-only agents cannot change files through any path Freedom can control. Paths it cannot control are
-  denied by default.
+  denied by default. This holds only while the guard is in effect and its blocking gate (§11, G1) has
+  passed. Without that, Freedom does not offer read-only agents at all (§11.2).
 - Every failure is fail-closed and reported. Freedom never falls back to the parent checkout.
 
 ### Non-goals
@@ -58,7 +59,10 @@ cross-project work). It does not support v2.3.2 or v2.4.2.
 ## 3. Constraints
 
 - Host: OpenCode v2.5.1 (tag commit `d98c6c18`). Older hosts are untested and unsupported.
-- Plugin API: Promise API (`@opencode/plugin`). The plugin must not use `experimental.*` APIs.
+- Plugin API: Promise API from `@opencode/plugin` **2.5.1**, the SDK released with host v2.5.1 (npm
+  integrity `sha512-51K7/SGyMPfeEaWfzP6qRGGIkOvP7CxVq6JbonDukEwDNB+23Z0hfGtqmG3XDhzP7MGAhXF9vJp4x7MSrPd6Xw==`).
+  It brings `effect` 4.1.0 as its own dependency. Freedom does not import `effect` directly. The plugin must
+  not use `experimental.*` APIs.
 - No new agent configuration files. Agents are registered at runtime, and options use the plugin's
   `options` object (no `freedom.jsonc` in the MVP).
 - No paid inference in tests. Integration tests use the scripted mock LLM approach from the PoC.
@@ -97,10 +101,11 @@ apart from `server.ts` wiring.
 | `ctx.agent.transform`, `ctx.agent.get` | register and inspect agents | Docs |
 | `Registration.dispose()` | withdraw one agent's contribution | Docs |
 | `ctx.permission.hook("evaluate")` | tighten-only ceiling | Docs ("explicit deny is final"; the hook may set `deny`) |
-| `ctx.tool.hook("execute.before")` | block tools that skip permission checks and re-verify handoff | Docs (blocking by throwing is **unverified**) |
+| `ctx.tool.hook("execute.before")` | block tools that skip permission checks and re-verify handoff | Docs (hook exists). Blocking: source evidence N9; runtime NOT_PROVEN → gate G1 |
 | `ctx.tool.transform` | register `freedom_prepare_session` | Docs |
 | `ctx.session.create({ parentID, agent, title })`, `move`, `get`, `remove` | prepare and clean up child | Docs |
-| `ctx.session.active` (client `session.active`) | idleness check | Client API; not in the plugin docs list → **verify at implementation** |
+| `ctx.session.get` → `agent`, `parentID`, `location`, `time.busy`, `time.idle` | identity and idleness evidence | Client `SessionInfo` type. Meaning of `busy`/`idle` NOT_PROVEN → gate G3 |
+| `ctx.session.context` | message history (never-prompted evidence) | Docs |
 | `ctx.worktree.list({ projectID })` | native worktree inventory | Docs |
 | `ctx.event.subscribe({ types: ["agent.updated"] })` | invalidate integrity cache | Docs |
 | `ctx.storage` | prepared-session records | Docs |
@@ -125,6 +130,17 @@ from source; recheck on every host upgrade):
   `opencode.session.move` tool runs.
 - N8. Native cancellation is `opencode.session.interrupt`, reached through Code Mode `execute`. It is
   undocumented (source only).
+- N9. (Source only.) In `@opencode/plugin` 2.5.1, a rejected Promise in an `execute.before` callback is
+  converted into a `Tool.Error` that rejects that one call before the tool runs. Source:
+  `plugin/src/promise/adapter.ts` ("Only execute.before may reject a call"). Core fires the hook for direct
+  calls, Code Mode nested calls, and durable calls (`core/src/tool.ts`). The event carries the required
+  fields `agent` and `sessionID` and a `codemode` flag. A call resumed after suspension reuses its first
+  hook outcome. **Not exercised at runtime in the PoC.**
+- N10. (Source only.) Continuing an existing child through `subagent` with a different `agent` switches
+  the child's agent (`core/src/tool/plugin/subagent.ts`). Freedom does not rely on this and rejects an
+  agent change at handoff (§8.4).
+- No native API supplies an `active` flag to plugins (plugin `SessionContext` has none), and there is no
+  conditional delete (compare-and-remove).
 
 ## 6. Agent Library
 
@@ -162,28 +178,47 @@ Design:
    expected fingerprint is the marker, description, mode, and Freedom's rule list as the **prefix** of
    the final permissions.
 2. **Check.** After setup, and on every `agent.updated` event, Freedom compares each agent from
-   `ctx.agent.get` with its fingerprint. Status values:
-   - `VERIFIED`: the agent matches the fingerprint.
-   - `COLLIDED`: a fingerprint mismatch (another source changed the prompt, description, or mode).
-   - `UNKNOWN`: the agent could not be read.
-3. **On `COLLIDED`.** Freedom disposes that agent's registration so that the other definition stands
-   alone without Freedom's rules, logs a warning naming the ID, and marks the agent unavailable to
-   Session Preparation. If a re-read after disposal does not show an agent free of Freedom's rules, the
-   status becomes `UNRESOLVED` (see 6.4).
+   `ctx.agent.get` with its fingerprint. The resulting states are defined in 6.4.
+3. **What `VERIFIED` means.** The agent seen at runtime matches Freedom's expected definition. It does
+   **not** authenticate who created the agent: another source that copies the marker, description, and
+   rule prefix exactly is indistinguishable.
 4. **What cannot be detected.** If another definition changes only permissions, the change looks the
    same as global rules (N5) and is not reported as a collision. The guard ceiling (§7) still applies.
-   Freedom does not claim to detect it.
+   Freedom does not claim to detect it. This is a known limit. The MVP does not extend collision
+   detection beyond the fingerprint.
 
-### 6.4 Guard applicability by status
+### 6.4 Integrity state machine (per catalog agent)
 
-| Status | Guard | Session Preparation |
-| --- | --- | --- |
-| `VERIFIED` | applies | allowed |
-| `COLLIDED`, disposal confirmed | does not apply (not Freedom's agent) | refused |
-| `UNRESOLVED` or `UNKNOWN` | applies tighten-only (fail-closed) | refused |
+```text
+UNKNOWN (initial; also any failed read)
+  ── get ok, matches fingerprint ─────────────▶ VERIFIED
+  ── get ok, agent absent ────────────────────▶ MISSING
+  ── get ok, mismatch ────────────────────────▶ COLLIDED_PENDING ──dispose──▶ re-read:
+        no Freedom marker and no Freedom rule prefix  ▶ COLLIDED_DISPOSED (terminal)
+        agent absent                                  ▶ MISSING
+        Freedom marker or rule prefix still present   ▶ UNRESOLVED
+        re-read failed, or dispose threw              ▶ UNRESOLVED
+VERIFIED / MISSING / UNKNOWN ── next recheck ─▶ re-evaluated as above
+UNRESOLVED ── next recheck ─▶ re-read only (no second dispose): conditions above, else stays UNRESOLVED
+COLLIDED_DISPOSED: never re-registered or re-evaluated in this process (restart required)
+```
 
-Applying a tighten-only guard to an agent Freedom cannot classify is deliberate. It can only restrict,
-never widen, and Freedom reports it.
+- `MISSING` (read succeeded, no such agent) is different from `UNKNOWN` (read failed or threw).
+- **Serialization.** Rechecks run one at a time on a single promise chain inside the registry. An
+  `agent.updated` event that arrives during a recheck, including the one caused by Freedom's own
+  `dispose`, sets a "dirty" flag and triggers exactly one more recheck afterwards. Each transition is
+  applied only if its recheck generation is still current. This is ordering inside one object, not a
+  lock manager.
+- **Before the first recheck completes**, every catalog agent is `UNKNOWN`.
+
+| State | Guard | Session Preparation | Handoff |
+| --- | --- | --- | --- |
+| `VERIFIED` | applies | allowed | allowed |
+| `COLLIDED_DISPOSED` | does not apply (Freedom's rules withdrawn; not Freedom's agent) | refused (`AGENT_UNAVAILABLE`) | refused (`HANDOFF_MISMATCH`) |
+| `UNKNOWN`, `MISSING`, `COLLIDED_PENDING`, `UNRESOLVED` | applies tighten-only (fail-closed) | refused (`AGENT_UNAVAILABLE`) | refused (`HANDOFF_MISMATCH`) |
+
+No state that Freedom cannot confirm is ever moved out of the guard's scope. Only a confirmed disposal
+(`COLLIDED_DISPOSED`) removes an agent from the guard.
 
 ## 7. Permission Matrix
 
@@ -211,20 +246,46 @@ last-match-wins. User and global rules come after Freedom's (N5), and the guard 
 - implementer: `read`, `glob`, `grep`, `edit`, `shell`, `question`, `skill`
 - read-only: `read`, `glob`, `grep`, `question`, `skill`
 
+**Guarantee scope.**
+
+| Layer | What it guarantees | Can user or global rules override it? |
+| --- | --- | --- |
+| Action ceiling (guard) | No action outside the role's ceiling is allowed for a guarded agent | No. The guard turns such `allow`/`ask` into `deny`. It never turns `deny` into anything else |
+| Resource-level defaults (table above), e.g. kira `shell` ask, the `git status*` allow, `.env` ask | Freedom's defaults only | **Yes.** Later user or global rules (N5) can widen them within the ceiling, for example a global `shell *` allow makes kira's shell `allow`. Not guaranteed |
+| User and global denies | Kept: they come after Freedom's rules, and denies never reach the guard | n/a (they are the user's) |
+
+**Identity resolution** (who is acting).
+
+| Hook | Source | Fallback |
+| --- | --- | --- |
+| `execute.before` | `event.agent` (required field, N9) | none |
+| `evaluate` | `event.agent` (optional) | `session.get(event.sessionID).agent` |
+
+| Identity class | Condition | Guard behavior |
+| --- | --- | --- |
+| `FREEDOM` | the ID is in the catalog | Apply per the 6.4 state (tighten-only unless `COLLIDED_DISPOSED`) |
+| `NON_FREEDOM` | an ID was obtained and it is not in the catalog (including other `freedom/*` IDs Freedom does not ship) | Not applied |
+| `UNIDENTIFIED` | no ID was obtained (absent, or the fallback lookup failed) | `evaluate`: an `allow` becomes `ask` (the user decides); `ask` and `deny` are unchanged. `execute.before`: the call is blocked with `GUARD_BLOCKED`, because the host type makes `agent` required, so its absence is a host contract violation |
+
+`UNIDENTIFIED` is never treated as `NON_FREEDOM`. The downgrade applies only when identity lookup
+fails. Sessions whose identity is confirmed `NON_FREEDOM` are never affected.
+
 **Guard contract.**
 
-1. `permission.hook("evaluate")`: for an agent under the guard (§6.4), any action outside the ceiling
-   becomes `deny` with the message `Freedom: <id> may not <action>`. Configured denies never reach the
-   hook, and the hook never sets `allow` or `ask`.
-2. `tool.hook("execute.before")`: for an agent under the guard, a tool whose name is not in the ceiling's
-   tool list is blocked by throwing. This covers tools that never call `permission.assert` and were made
-   visible by a user allow (N6). If an implementation test shows that throwing does not block, the MVP
-   documents that path as uncontrolled.
+1. `permission.hook("evaluate")`: for a guarded agent, any action outside the ceiling becomes `deny`
+   with the message `Freedom: <id> may not <action>`. Configured denies never reach the hook, and the
+   hook never produces a more permissive effect than it received.
+2. `tool.hook("execute.before")`: for a guarded agent, a tool whose name is not in the role's tool
+   allowlist is rejected (the Promise rejects with `GUARD_BLOCKED`). This covers tools that never call
+   `permission.assert` and were made visible by a user allow (N6), including Code Mode nested calls.
+   Blocking is a **required** acceptance gate (G1, §11). It is not documentation-only: if G1 fails,
+   §11.2 applies.
 3. The guard limits OpenCode tool permissions only. An allowed shell command (implementer) runs with the
    user's OS rights. Read-only is not a sandbox.
 
 **Uncontrolled or unverified paths** (not counted as guarantees): mutating MCP tools reached through user
-allows (not exercised in the PoC), and side effects of shell commands the user approves for kira.
+allows (not exercised in the PoC; covered by G1 if `execute.before` blocks them), and side effects of
+shell commands the user approves for kira.
 
 ## 8. Session Preparation
 
@@ -249,43 +310,92 @@ The caller's directory is the parent session's `location.directory`. The input d
 4. if it is a descendant of the caller's directory, be allowed only when it is an exact worktree root.
    This supports layouts such as `.lane/trees/<name>`.
 
+**Precedence.** The exclusions take priority over every allowance, and `allowedDirectories` can never
+lift them:
+
+1. the caller's directory and its ancestors (`DIR_PARENT_CHECKOUT`);
+2. the project's canonical checkout and its ancestors (`DIR_NOT_ALLOWED`), even when listed in
+   `allowedDirectories` or reported by `worktree.list`;
+3. only then the exact worktree roots and exact `allowedDirectories` entries.
+
+Allowing the canonical checkout, ancestors, or arbitrary descendants would widen the boundary. That is
+an Owner decision and is out of the MVP.
+
 Plugin `move` skips native external-directory authorization (N7), so this boundary is Freedom's own and
 is mandatory.
 
-### 8.3 State machine
+### 8.3 Idleness
+
+Plugins get no native `active` flag (§5). Idleness is classified as follows:
+
+| Class | Evidence required (all of them) |
+| --- | --- |
+| `IDLE` | `session.context` has no user or assistant messages (only control entries such as `location-switched`), **and** `SessionInfo.time` shows the session is not busy under the semantics confirmed by gate G3 |
+| `ACTIVE` | any user or assistant message, or `time` shows it is busy |
+| `UNKNOWN` | any read fails, or the `time` semantics are not confirmed (G3 not passed) |
+
+Freedom never infers `IDLE` from message history alone. `UNKNOWN` blocks handoff (`HANDOFF_MISMATCH`)
+and automatic deletion, and is reported with the session ID and reason.
+
+### 8.4 State machine
 
 ```text
 REQUESTED
-  → VALIDATING   caller agent is not freedom/*; agent spec VERIFIED; agent mode is subagent;
-                 boundary (8.2)
+  → VALIDATING   caller identity FREEDOM or UNIDENTIFIED → CALLER_FORBIDDEN; agent state VERIFIED;
+                 agent mode subagent; boundary (8.2)
       ✗ → REJECTED            (no side effects)
   → CREATING     session.create({ parentID: caller, agent, title })   (no location; N1)
       ✗ → REJECTED            (nothing created)
   → MOVING       session.move({ sessionID: child, directory })
       ✗ → CLEANUP
-  → VERIFYING    session.get(child): parentID == caller, realpath(location) == directory,
-                 not active, no user messages
+  → VERIFYING    session.get(child): parentID == caller, agent == requested agent,
+                 realpath(location) == directory; idleness (8.3) == IDLE
       ✗ → CLEANUP
-  → READY        record { child, caller, directory, agent, createdAt } in storage; return
+  → RECORDING    registry.record({ sessionID, parentID, agent, directory, createdAt })
+      ✗ → CLEANUP             (error REGISTRY_FAILED)
+  → READY        return { sessionID, agent, directory, parentID }
 
-CLEANUP (only for the child created in this call)
-  check again: id from this call, parentID == caller, not active, no user messages
-    ok   → session.remove(child) → re-read → REMOVED        (report)
-    else → RESIDUAL                                          (report id; never delete)
+CLEANUP — owner: the same tool call; target: only the child ID returned by this call's create
+  re-read: parentID == caller AND agent == requested AND idleness == IDLE
+    all true → session.remove(child) → re-read: absent → cleanup "removed"
+                                       present or read fails → cleanup "residual"
+    any false, or any read fails → no delete → cleanup "residual"
 ```
 
-### 8.4 Handoff integrity (between READY and `subagent`)
+A session ID is returned **only** from `READY`. Every other exit raises a `FreedomError` that carries
+`cleanup` and, when a child exists, `sessionID` as a residual identifier. Callers must never hand off a
+session ID taken from an error.
 
-- **Native guarantees** (N3): `subagent` rejects a session that is not a child of the caller.
-- **Freedom re-check**: `tool.hook("execute.before")` for `subagent` calls whose `sessionID` is a recorded
-  prepared session re-verifies the parent, location, and idleness. On a mismatch it throws (blocking
-  handoff) and keeps the record for reporting.
-- **Not guaranteed**: the window between that re-check and native prompt admission, and changes made by
-  other clients or the user after handoff. Once handed off, the child belongs to native session
-  management.
-- **Never handed off**: prepared sessions remain idle children (observed in the PoC). The MVP does not
-  delete them automatically. They stay listed in storage, and the tool result says to use them or discard
-  them through native session removal.
+**Atomicity not claimed.** There is no compare-and-remove (§5), so a client could prompt the child
+between Freedom's re-read and `remove`. Freedom narrows the window by re-reading immediately before
+removing. It does not claim atomicity. If safety cannot be shown, `residual` wins over deletion.
+
+### 8.5 Handoff integrity (between READY and `subagent`)
+
+`tool.hook("execute.before")` for tool `subagent` with an `input.sessionID`:
+
+1. Look up the registry for `sessionID`:
+   - read fails → if `session.get(sessionID).agent` is a catalog agent, or that lookup also fails →
+     block with `REGISTRY_UNAVAILABLE`; if the agent is confirmed `NON_FREEDOM` → pass (native rules);
+   - read succeeds, no record → pass (not a Freedom-prepared session; native rules apply);
+   - record found → step 2.
+2. Require all of the following, otherwise block with `HANDOFF_MISMATCH` (details name the failed check):
+   - `input.agent` == `record.agent`;
+   - `session.get` `agent` == `record.agent` (if the field is present; absent counts as a failure);
+   - `parentID` == `record.parentID` == `event.sessionID` (the caller);
+   - realpath(`location.directory`) == `record.directory`;
+   - idleness (8.3) == `IDLE`;
+   - the 6.4 state of `record.agent` is `VERIFIED`.
+
+**Native guarantees** (N3): `subagent` rejects a session that is not a child of the caller.
+
+**Not guaranteed**: the window between this re-check and native prompt admission, and any change made
+after handoff. Whether native code would switch the child's agent on its own (N10) is source-only and is
+not relied on: Freedom rejects any agent difference before native code runs.
+
+**Never handed off**: prepared sessions remain idle children (observed in the PoC). The MVP does not
+delete them automatically. Their records stay in storage, and the tool result says to use them or discard
+them through native session removal.
 
 ## 9. Errors
 
@@ -293,7 +403,9 @@ Every failure is a tool error `FREEDOM_<CODE>: <message>` with structured detail
 
 `INVALID_INPUT`, `DIR_NOT_FOUND`, `NOT_A_DIRECTORY`, `DIR_PARENT_CHECKOUT`, `DIR_NOT_ALLOWED`,
 `AGENT_UNKNOWN`, `AGENT_NOT_SUBAGENT`, `AGENT_UNAVAILABLE` (not `VERIFIED`), `CALLER_FORBIDDEN`,
-`CREATE_FAILED`, `MOVE_FAILED`, `VERIFY_FAILED`, `HANDOFF_MISMATCH`.
+`CREATE_FAILED`, `MOVE_FAILED`, `VERIFY_FAILED`, `REGISTRY_FAILED` (record write failed; no session ID is
+returned), `REGISTRY_UNAVAILABLE` (record read failed at handoff), `HANDOFF_MISMATCH`, and `GUARD_BLOCKED`
+(rejected by the guard's `execute.before`).
 
 Cleanup results are reported as `cleanup: "none" | "removed" | "residual"` with the session ID. No error
 path retries, falls back, or picks another directory or agent. A Category mismatch is not applicable in
@@ -314,33 +426,61 @@ There are no options to allow the parent checkout, change rules, or disable the 
 - **Unit (Vitest)** on pure modules: options, boundary (including symlinks, ancestors, descendants, and
   missing allowlist entries), matrix and ceiling, fingerprint compare, and the state machine with fake
   ports (every failure branch and cleanup outcome).
-- **Integration (opt-in, zero cost)**: a scripted harness derived from the PoC. It downloads the
-  v2.5.1 binary, checks its sha256 (`44fb9fb3…1def`), and runs it with `env -i`, an isolated HOME and XDG
-  directories, the mock OpenAI-compatible LLM, and a throwaway git repository. No global writes:
-  version checks also run isolated.
+- **Integration (opt-in, zero cost)**: a scripted harness derived from the PoC. It runs the host
+  artifact pinned in §12 under `env -i`, with an isolated HOME and XDG directories, the mock
+  OpenAI-compatible LLM, and a throwaway git repository. No global writes: version checks also run
+  isolated.
 
-**Acceptance (all must pass on v2.5.1):**
+### 11.1 Early gates (run before the dependent feature is built on)
+
+| Gate | Proves | Evidence today |
+| --- | --- | --- |
+| G1 | A rejection from `execute.before` stops the tool from running for a guarded agent, and the call fails with `GUARD_BLOCKED`: (a) a direct call; (b) the `execute` (Code Mode) tool itself, plus a nested call when Code Mode is reachable with the default release flags (otherwise (b-nested) is recorded `NOT_APPLICABLE`, never enabled by Freedom); (c) a plugin tool that never calls `permission.assert` | Source (N9); runtime **NOT_PROVEN** |
+| G2 | After a config collision, `dispose()` of Freedom's registration leaves the other definition without Freedom's marker or rule prefix | **NOT_PROVEN** (N4 observed; disposal never exercised) |
+| G3 | The meaning of `SessionInfo.time.busy` / `time.idle` for a never-prompted child, a running child, and a finished child, so that `IDLE` can be decided (8.3) | **NOT_PROVEN** (type only) |
+
+### 11.2 STOP and HOLD on gate failure
+
+Implementation stops at the failing gate and returns to the Owner. There is no documentation-only
+acceptance, and no gate is replaced by a weaker check without an Owner decision.
+
+| Gate fails | HOLD (not offered, not released) | Interim behavior if code exists |
+| --- | --- | --- |
+| G1 | All three agents (the ceiling cannot be guaranteed for any role), and therefore the release | Agents are not registered |
+| G2 | The release | `COLLIDED_PENDING` → `UNRESOLVED`: guard applied, preparation and handoff refused (fail-closed) |
+| G3 | Session Preparation and the handoff re-check (idleness is always `UNKNOWN`), and therefore the release | The tool refuses (`VERIFY_FAILED`) |
+
+### 11.3 Acceptance (all must pass on v2.5.1)
 
 1. The three agents are listed as subagents, with Freedom's rules first and no `* allow`.
-2. A config-defined `freedom/meyrin` is reported `COLLIDED`. After disposal, its permissions contain no
-   Freedom rules, the guard does not apply to it, and preparation refuses it.
-3. The read-only agents are denied `edit`, `write`, `shell`, `execute`, `subagent`, and
-   `freedom_prepare_session`, including when a global `shell *` allow exists. A user `deny` is still
-   enforced.
-4. Preparation into a worktree: the first tool call runs in the worktree, the parent checkout stays
+2. (G2) A config-defined `freedom/meyrin` reaches `COLLIDED_DISPOSED`. Its permissions then contain no
+   Freedom rules, the guard does not apply to it, and preparation and handoff refuse it.
+3. (G1) The read-only agents are denied `edit`, `write`, `shell`, `execute`, `subagent`, and
+   `freedom_prepare_session`, including when a global `shell *` allow exists. Calls to tools that do not
+   check permissions are blocked with `GUARD_BLOCKED`. A user `deny` is still enforced.
+4. (G3) Preparation into a worktree: the first tool call runs in the worktree, the parent checkout stays
    clean, and native completion and cancellation reach the parent.
-5. The parent directory, its ancestors, non-allowlisted directories, relative paths, symlinks out of
-   bounds, unknown or primary agents, and callers that are Freedom agents are rejected with no session
-   created.
-6. A forced move or verification failure removes only that call's child, or reports it as residual.
-7. A mismatch at handoff (child moved after READY) is blocked by the re-check, or documented as
-   uncontrolled if throwing in `execute.before` does not block.
+5. The parent directory, its ancestors, the canonical checkout (even when allowlisted), non-allowlisted
+   directories, relative paths, symlinks out of bounds, unknown or primary agents, and callers that are
+   Freedom agents are rejected with no session created.
+6. A forced move, verification, or registry failure removes only that call's child, or reports it as
+   residual. No session ID is returned.
+7. (G1, G3) Handoff is blocked with `HANDOFF_MISMATCH` when the child was moved after READY, when the
+   `subagent` agent differs from the record, or when the agent's state is no longer `VERIFIED`.
 8. Two prepared children run in parallel, and each reports separately (native).
 
 ## 12. Packaging and install
 
 - ESM TypeScript, built with `tsc` to `dist/`. `package.json` `exports` has a `./server` entry.
-  `@opencode/plugin` and `effect` (`^4`) are peer and dev dependencies and are never bundled.
+- Dependencies: `@opencode/plugin` is a `peerDependency` (`2.5.1`) and an exact `devDependency`
+  (`2.5.1`), and is never bundled. `effect` is not declared: Freedom does not import it, and the SDK
+  brings 4.1.0. No runtime dependencies. Dev tools (`typescript`, `vitest`) are pinned to exact versions.
+- Lockfile: `bun.lock` is committed. CI and integration runs use `bun install --frozen-lockfile`.
+- Integration host artifact: GitHub release `anomalyco/opencode` tag `v2.5.1` (tag commit
+  `d98c6c183c72d0f9aa66108721b2a27c04936df2`), asset `opencode-linux-x64.tar.gz`. The SHA-256
+  `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def` applies to that **tarball**,
+  checked before extraction, and matches the release asset digest. Linux x64 only. Other platforms are
+  untested.
 - Install (not performed in this phase): `opencode plugin add @yohi/freedom@<version>`, or a `plugins`
   entry with options. Pin exact versions until compatibility is established.
 - The license is still to be decided by the Owner before publication.
@@ -349,11 +489,16 @@ There are no options to allow the parent checkout, change rules, or disable the 
 
 | Item | Impact | Next-step effect | Evidence |
 | --- | --- | --- | --- |
-| Collision detection relies on fingerprint and disposal; disposal behavior is unverified | High if wrong | Acceptance 2 decides; otherwise refuse to register | Source and PoC: N4 observed, disposal not tested |
-| Blocking by throwing in `execute.before` is unverified | Medium | Acceptance 7; document if it fails | Docs only |
-| Plugin access to `session.active` unverified | Low | Fallback: verify idleness from the message list | Client type only |
+| Item | Impact | Next-step effect | Evidence |
+| --- | --- | --- | --- |
+| Guard blocking through `execute.before` | Blocker if false | Gate G1; on failure, HOLD per §11.2 | Source (N9); runtime NOT_PROVEN |
+| Disposal after a collision | High if false | Gate G2; on failure, HOLD the release (fail-closed interim) | NOT_PROVEN; N4 observed |
+| Idleness signal (`time.busy` / `time.idle`) | High if false | Gate G3; on failure, HOLD Session Preparation | NOT_PROVEN (type only) |
+| `VERIFIED` is definition integrity, not origin authentication; permission-only collisions are undetectable | Medium | Known limit; the ceiling still applies | Design (N4, N5) |
+| Resource-level defaults can be widened by user rules within the ceiling | Medium | Known limit (§7 guarantee scope) | PoC (N5 observed) |
+| No atomic check-then-remove or check-then-handoff | Low–medium | Re-read immediately before acting; residual over deletion | API surface (§5) |
 | Real-LLM usefulness, MCP paths, restart recovery | Medium | Outside MVP acceptance; record | Not exercised |
-| N1–N8 are host internals | Medium per upgrade | Integration suite is the upgrade gate | PoC, source |
+| N1–N10 are host internals | Medium per upgrade | The integration suite is the upgrade gate | PoC (N1–N7), source (N8–N10) |
 | v2.3.2 and v2.4.2 | n/a | Unsupported | Not tested |
 
 ## Evidence and observed facts
