@@ -1,13 +1,10 @@
-import type { Plugin } from "@opencode/plugin";
 import { rulesFor } from "../guard/matrix.js";
-import type { NativePort } from "../native.js";
+import type { AgentEditor, NativePort, NativeRegistration } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
 import { AGENT_SPECS, type AgentSpec } from "./catalog.js";
 import { checkIntegrity, hasFreedomTrace } from "./integrity.js";
 
-type Ctx = Pick<Plugin.Context, "agent" | "event">;
-type Editor = Parameters<Parameters<Plugin.Context["agent"]["transform"]>[0]>[0];
-type Registration = Awaited<ReturnType<Plugin.Context["agent"]["transform"]>>;
+type Registration = NativeRegistration;
 
 export interface AgentStatus {
   state: AgentState;
@@ -36,6 +33,13 @@ type Outcome = { state: AgentState; mode?: string };
  * because during setup config agents are not merged yet (N4). The first recheck starts on whichever comes
  * first after setup: the first `agent.updated` event, or the first `state()` / `status()` query. Rechecks
  * never run inside a transform callback (callbacks are synchronous and only edit the editor).
+ *
+ * The registry never sees the plugin ctx: everything goes through `NativePort` (spec 4).
+ *
+ * Stream loss (ruling R11): if the `agent.updated` stream ends, errors, or cannot be opened, and this was not
+ * caused by `dispose()`, the integrity cache can no longer be invalidated. The registry then degrades for
+ * the rest of the process: every state except COLLIDED_DISPOSED / UNRESOLVED becomes UNKNOWN, in-flight
+ * results are discarded, and no recheck ever runs again (no resubscribe). Restart is required.
  */
 export class AgentRegistry {
   private readonly entries = new Map<string, Entry>();
@@ -47,12 +51,9 @@ export class AgentRegistry {
   private tail: Promise<void> = Promise.resolve();
   /** Dirty flag: a recheck queued behind the running one. Further requests coalesce into it. */
   private pending: Promise<void> | undefined;
-  private firstRecheck: Promise<void> | undefined;
+  private streamLost = false;
 
-  constructor(
-    private readonly ctx: Ctx,
-    private readonly port: Pick<NativePort, "agentGet">,
-  ) {
+  constructor(private readonly port: Pick<NativePort, "agentGet" | "agentTransform" | "agentUpdates">) {
     for (const spec of AGENT_SPECS) {
       this.entries.set(spec.id, {
         spec,
@@ -69,7 +70,7 @@ export class AgentRegistry {
   async register(): Promise<void> {
     for (const entry of this.entries.values()) {
       try {
-        entry.registration = await this.ctx.agent.transform((editor) => applySpec(editor, entry.spec));
+        entry.registration = await this.port.agentTransform((editor) => applySpec(editor, entry.spec));
       } catch {
         // No registration: the agent will read as absent (MISSING) or mismatched (dispose impossible → UNRESOLVED).
         entry.registration = undefined;
@@ -84,9 +85,18 @@ export class AgentRegistry {
     return this.entries.get(id)?.state ?? "UNKNOWN";
   }
 
-  /** State plus the mode last read. Awaits the first recheck if it has not completed yet. */
+  /** True once the `agent.updated` stream was lost (fail-closed until restart). */
+  get degraded(): boolean {
+    return this.streamLost;
+  }
+
+  /**
+   * State plus the mode last read. Starts the first recheck if needed and awaits every running or queued
+   * recheck (including event-triggered and stale runs with their follow-up) before reading.
+   */
   async status(id: string): Promise<AgentStatus> {
-    await this.start();
+    this.start();
+    await this.settled();
     const entry = this.entries.get(id);
     if (entry === undefined) return { state: "UNKNOWN" };
     return entry.mode === undefined ? { state: entry.state } : { state: entry.state, mode: entry.mode };
@@ -97,7 +107,7 @@ export class AgentRegistry {
    * that run stale and queues exactly one more (coalesced). Resolves when a recheck started after the call ends.
    */
   recheck(): Promise<void> {
-    if (this.disposed) return Promise.resolve();
+    if (this.disposed || this.streamLost) return Promise.resolve();
     this.started = true;
     this.generation++;
     if (this.pending) return this.pending;
@@ -122,28 +132,52 @@ export class AgentRegistry {
     );
   }
 
-  private start(): Promise<void> {
-    if (!this.started) this.firstRecheck = this.recheck();
-    return this.firstRecheck ?? Promise.resolve();
+  private start(): void {
+    if (!this.started) void this.recheck();
+  }
+
+  /** Resolves once no recheck is running or queued. */
+  private async settled(): Promise<void> {
+    for (;;) {
+      const tail = this.tail;
+      await tail;
+      if (tail === this.tail) return;
+    }
   }
 
   private subscribe(): void {
-    const events = this.ctx.event.subscribe({ types: ["agent.updated"], signal: this.abort.signal });
+    let events: AsyncIterable<unknown>;
+    try {
+      events = this.port.agentUpdates(this.abort.signal);
+    } catch {
+      this.loseStream();
+      return;
+    }
     void (async () => {
       for await (const _event of events) {
-        if (this.disposed) break;
+        if (this.disposed || this.streamLost) return;
         void this.recheck();
       }
-    })().catch(() => {
-      // Stream ended with an error: states keep their last value; queries can still trigger rechecks.
-    });
+      this.loseStream(); // ended without an error
+    })().catch(() => this.loseStream());
+  }
+
+  private loseStream(): void {
+    if (this.disposed || this.abort.signal.aborted || this.streamLost) return;
+    this.streamLost = true;
+    this.generation++; // discard in-flight results
+    for (const entry of this.entries.values()) {
+      if (entry.state === "COLLIDED_DISPOSED" || entry.state === "UNRESOLVED") continue;
+      this.apply(entry, { state: "UNKNOWN" });
+    }
   }
 
   private async runOnce(): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || this.streamLost) return;
     const gen = this.generation;
-    const current = () => gen === this.generation && !this.disposed;
+    const current = () => gen === this.generation && !this.disposed && !this.streamLost;
     for (const entry of this.entries.values()) {
+      if (!current()) return; // stale run: stop early, the queued follow-up re-reads
       if (entry.state === "COLLIDED_DISPOSED") continue; // terminal for this process
       try {
         await this.evaluate(entry, current);
@@ -200,7 +234,7 @@ export class AgentRegistry {
 }
 
 /** One spec per transform. Never overwrites an id that already exists in the editor. No model is set. */
-function applySpec(editor: Editor, spec: AgentSpec): void {
+function applySpec(editor: AgentEditor, spec: AgentSpec): void {
   try {
     if (editor.get(spec.id) !== undefined) return;
     editor.update(spec.id, (agent) => {

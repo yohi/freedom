@@ -10,13 +10,25 @@ import type { Idleness, SessionRead, SessionView } from "./prepare/machine.js";
  */
 export const G3_CONFIRMED = false as boolean;
 
-/** The parts of the plugin context Freedom touches. This module is the only one that calls them. */
+/**
+ * The parts of the plugin context Freedom touches. Spec 4: this module is the only one that touches ctx;
+ * every other module (AgentRegistry included) works through `NativePort`.
+ */
 export type FreedomContext = Pick<Plugin.Context, "agent" | "event" | "session" | "worktree">;
+
+/** The SDK's agent editor (`@opencode/plugin` `AgentEditor`), as passed to an `agent.transform` callback. */
+export type AgentEditor = Parameters<Parameters<Plugin.Context["agent"]["transform"]>[0]>[0];
+/** A native registration: `dispose()` withdraws that one contribution. */
+export type NativeRegistration = { readonly dispose: () => Promise<void> };
 
 /** `agent: undefined` means the read succeeded and the agent is absent. */
 export type AgentRead = { ok: true; agent: AgentView | undefined } | { ok: false; reason: string };
 
 export interface NativePort {
+  /** `ctx.agent.transform`. The callback must be synchronous and must not throw. */
+  agentTransform(cb: (editor: AgentEditor) => void): Promise<NativeRegistration>;
+  /** `ctx.event.subscribe({ types: ["agent.updated"], signal })`. Aborting `signal` closes the stream. */
+  agentUpdates(signal: AbortSignal): AsyncIterable<unknown>;
   agentGet(id: string): Promise<AgentRead>;
   sessionGet(id: string): Promise<SessionRead>;
   /** Never passes `location` (N1). Rejects on failure or an invalid id. */
@@ -102,6 +114,15 @@ export function createNativePort(ctx: FreedomContext): NativePort {
   };
 
   return {
+    async agentTransform(cb) {
+      const registration = await ctx.agent.transform(cb);
+      return { dispose: () => registration.dispose() };
+    },
+
+    agentUpdates(signal) {
+      return ctx.event.subscribe({ types: ["agent.updated"], signal });
+    },
+
     async agentGet(id) {
       try {
         const out: unknown = await ctx.agent.get({ agentID: id });

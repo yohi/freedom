@@ -84,6 +84,9 @@ class Fake {
   subscribeTypes: readonly string[] | undefined;
   disposeImpl: (reg: Reg) => Promise<void> = async () => {};
   private queue: unknown[] = [];
+  /** Stream control: "open" (normal), "end" (ends cleanly), or an Error the stream rejects with. */
+  private streamEnd: "open" | "end" | Error = "open";
+  subscribeThrows: Error | undefined;
   private waiter: (() => void) | undefined;
   sessionCreateInputs: unknown[] = [];
   session: Record<string, (input: any) => Promise<unknown>> = {};
@@ -97,6 +100,11 @@ class Fake {
 
   emit(type = "agent.updated") {
     this.queue.push({ type, data: {} });
+    this.waiter?.();
+  }
+
+  endStream(how: "end" | Error = "end") {
+    this.streamEnd = how;
     this.waiter?.();
   }
 
@@ -134,6 +142,7 @@ class Fake {
       },
       event: {
         subscribe: (opts?: { types?: readonly string[]; signal?: AbortSignal }) => {
+          if (self.subscribeThrows) throw self.subscribeThrows;
           self.signal = opts?.signal;
           self.subscribeTypes = opts?.types;
           return {
@@ -143,6 +152,8 @@ class Fake {
                   for (;;) {
                     if (self.signal?.aborted) return { done: true, value: undefined };
                     if (self.queue.length > 0) return { done: false, value: self.queue.shift() };
+                    if (self.streamEnd === "end") return { done: true, value: undefined };
+                    if (self.streamEnd instanceof Error) throw self.streamEnd;
                     await new Promise<void>((r) => {
                       self.waiter = r;
                       self.signal?.addEventListener("abort", () => r(), { once: true });
@@ -200,7 +211,7 @@ const collision =
 async function setup(script: AgentScript) {
   const fake = new Fake(script);
   const ctx = fake.ctx();
-  const registry = new AgentRegistry(ctx, createNativePort(ctx));
+  const registry = new AgentRegistry(createNativePort(ctx));
   await registry.register();
   return { fake, registry };
 }
@@ -415,7 +426,8 @@ describe("AgentRegistry serialization", () => {
     }
     await Promise.all([a, b, c]);
     expect(fake.maxInFlight).toBe(1);
-    expect(fake.getCalls.length).toBe(6); // two rechecks, three reads each, never interleaved
+    // never interleaved; the first run went stale mid-read and returned early (1 read), then one full follow-up (3)
+    expect(fake.getCalls.length).toBe(4);
   });
 
   it("agent.updated during a recheck causes exactly one more recheck", async () => {
@@ -435,7 +447,8 @@ describe("AgentRegistry serialization", () => {
     first.resolve();
     await p;
     await flush();
-    expect(fake.getCalls.length).toBe(6);
+    // stale first run returns early after its in-flight read (1), then exactly one more full recheck (3)
+    expect(fake.getCalls.length).toBe(4);
     expect(registry.state(kira.id)).toBe("VERIFIED");
   });
 
@@ -472,6 +485,129 @@ describe("AgentRegistry serialization", () => {
     await flush();
     expect(registry.state(meyrin.id)).toBe("COLLIDED_DISPOSED");
     expect(fake.registrationFor(meyrin.id)!.disposeCalls).toBe(1);
+  });
+});
+
+describe("AgentRegistry status settles rechecks", () => {
+  it("status called mid-read of an event-triggered first recheck awaits it", async () => {
+    const gate = deferred<void>();
+    const { fake, registry } = await setup(async (id, f) => {
+      await gate.promise;
+      return allGood(id, f);
+    });
+    fake.emit();
+    await flush();
+    expect(fake.getCalls.length).toBe(1); // event-triggered first recheck is mid-read
+    const st = registry.status(kira.id);
+    await flush();
+    gate.resolve();
+    expect(await st).toEqual({ state: "VERIFIED", mode: "subagent" });
+  });
+
+  it("status awaits a stale first run and its queued follow-up", async () => {
+    const gate = deferred<void>();
+    let round = 1;
+    const { fake, registry } = await setup(async (id, f) => {
+      if (round === 1) {
+        await gate.promise;
+        return allGood(id, f);
+      }
+      return "absent";
+    });
+    fake.emit();
+    await flush();
+    fake.emit(); // makes the first run stale and queues one follow-up
+    await flush();
+    const st = registry.status(kira.id);
+    round = 2;
+    gate.resolve();
+    expect(await st).toEqual({ state: "MISSING" });
+  });
+});
+
+describe("AgentRegistry stream loss (R11)", () => {
+  const verifiedThenLose = async (lose: (fake: Fake) => void) => {
+    const s = await setup(allGood);
+    await s.registry.recheck();
+    expect(s.registry.state(kira.id)).toBe("VERIFIED");
+    lose(s.fake);
+    await flush();
+    return s;
+  };
+
+  it("stream ends → all non-terminal states UNKNOWN", async () => {
+    const { registry } = await verifiedThenLose((f) => f.endStream("end"));
+    expect(registry.degraded).toBe(true);
+    for (const s of AGENT_SPECS) expect(registry.state(s.id)).toBe("UNKNOWN");
+  });
+
+  it("stream throws → all non-terminal states UNKNOWN", async () => {
+    const { registry } = await verifiedThenLose((f) => f.endStream(new Error("stream broke")));
+    expect(registry.degraded).toBe(true);
+    for (const s of AGENT_SPECS) expect(registry.state(s.id)).toBe("UNKNOWN");
+  });
+
+  it("subscribe throws synchronously → register resolves, degraded", async () => {
+    const fake = new Fake(allGood);
+    fake.subscribeThrows = new Error("no events");
+    const ctx = fake.ctx();
+    const registry = new AgentRegistry(createNativePort(ctx));
+    await expect(registry.register()).resolves.toBeUndefined();
+    expect(fake.regs.length).toBe(3);
+    expect(registry.degraded).toBe(true);
+    await registry.recheck();
+    expect(await registry.status(kira.id)).toEqual({ state: "UNKNOWN" });
+    expect(fake.getCalls).toEqual([]);
+  });
+
+  it("COLLIDED_DISPOSED and UNRESOLVED are kept on stream loss", async () => {
+    const { fake, registry } = await setup(collision(() => configMeyrin(false)));
+    // kira: description changed but marker and rule prefix stay → mismatch, then trace remains → UNRESOLVED
+    fake.script = (id, f) =>
+      id === kira.id ? { ...freedomInfo(kira), description: "changed" } : collision(() => configMeyrin(false))(id, f);
+    await registry.recheck();
+    expect(registry.state(meyrin.id)).toBe("COLLIDED_DISPOSED");
+    expect(registry.state(kira.id)).toBe("UNRESOLVED"); // kira still carries the marker after dispose
+    fake.endStream("end");
+    await flush();
+    expect(registry.state(meyrin.id)).toBe("COLLIDED_DISPOSED");
+    expect(registry.state(kira.id)).toBe("UNRESOLVED");
+    expect(registry.state("freedom/andrew")).toBe("UNKNOWN");
+  });
+
+  it("in-flight recheck results are discarded on stream loss", async () => {
+    const gate = deferred<void>();
+    const { fake, registry } = await setup(async (id, f) => {
+      await gate.promise;
+      return allGood(id, f);
+    });
+    const p = registry.recheck();
+    await flush();
+    fake.endStream("end");
+    await flush();
+    gate.resolve();
+    await p;
+    for (const s of AGENT_SPECS) expect(registry.state(s.id)).toBe("UNKNOWN");
+  });
+
+  it("recheck after stream loss never raises to VERIFIED", async () => {
+    const { fake, registry } = await verifiedThenLose((f) => f.endStream("end"));
+    const reads = fake.getCalls.length;
+    await registry.recheck();
+    fake.emit();
+    await flush();
+    expect(fake.getCalls.length).toBe(reads);
+    expect(await registry.status(kira.id)).toEqual({ state: "UNKNOWN" });
+  });
+
+  it("abort through dispose() does NOT degrade", async () => {
+    const { fake, registry } = await setup(allGood);
+    await registry.recheck();
+    await registry.dispose();
+    await flush();
+    expect(fake.signal?.aborted).toBe(true);
+    expect(registry.degraded).toBe(false);
+    expect(registry.state(kira.id)).toBe("VERIFIED");
   });
 });
 
@@ -514,7 +650,7 @@ describe("native port", () => {
     expect(G3_CONFIRMED).toBe(false);
   });
 
-  it("sessionGet maps read failure to UNKNOWN", async () => {
+  it("sessionGet maps a session.get failure to {ok:false}", async () => {
     const fake = new Fake(allGood);
     fake.session.get = async () => {
       throw new Error("db locked");
@@ -537,6 +673,14 @@ describe("native port", () => {
     fake.session.context = async () => {
       throw new Error("context failed");
     };
+    const r = await createNativePort(fake.ctx()).sessionGet("ses_child");
+    expect(r.ok && r.session?.idleness).toBe("UNKNOWN");
+  });
+
+  it("sessionGet returns UNKNOWN idleness when session.context is not an array", async () => {
+    const fake = new Fake(allGood);
+    fake.session.get = async () => sessionInfo();
+    fake.session.context = async () => ({ messages: [{ id: "m1", type: "user" }] });
     const r = await createNativePort(fake.ctx()).sessionGet("ses_child");
     expect(r.ok && r.session?.idleness).toBe("UNKNOWN");
   });
