@@ -8,8 +8,8 @@ import {
   onExecuteBefore,
   type GuardDeps,
 } from "../../src/guard/guard.js";
-import type { EvaluateEvent, ExecuteBeforeEvent, NativeRegistration } from "../../src/native.js";
-import type { AgentState, SessionRead } from "../../src/prepare/machine.js";
+import type { EvaluateEvent, ExecuteBeforeEvent, NativeRegistration, SessionAgentRead } from "../../src/native.js";
+import type { AgentState } from "../../src/prepare/machine.js";
 
 type Effect = EvaluateEvent["effect"];
 
@@ -17,15 +17,12 @@ const STATES: AgentState[] = ["UNKNOWN", "VERIFIED", "MISSING", "COLLIDED_PENDIN
 const EFFECTS: Effect[] = ["allow", "ask", "deny"];
 const RANK: Record<Effect, number> = { allow: 0, ask: 1, deny: 2 };
 
-const sessionWith = (agent: string | undefined): SessionRead => ({
-  ok: true,
-  session: { id: "ses_1", ...(agent !== undefined ? { agent } : {}), directory: "/repo", idleness: "UNKNOWN" },
-});
+const sessionWith = (agent: string | undefined): SessionAgentRead => ({ ok: true, agent });
 
 const deps = (
   state: AgentState | ((id: string) => AgentState) = "VERIFIED",
-  sessionGet: (id: string) => Promise<SessionRead> = async () => ({ ok: false, reason: "no session" }),
-): GuardDeps => ({ state: typeof state === "function" ? state : () => state, sessionGet });
+  sessionAgent: (id: string) => Promise<SessionAgentRead> = async () => ({ ok: false, reason: "no session" }),
+): GuardDeps => ({ state: typeof state === "function" ? state : () => state, sessionAgent });
 
 const evalEvent = (over: Partial<EvaluateEvent> & { effect: Effect; action: string }): EvaluateEvent => ({
   sessionID: "ses_1",
@@ -303,7 +300,7 @@ describe("installGuard", () => {
         toolCb = cb;
         return reg(log, "tool");
       },
-      sessionGet: async () => sessionWith("freedom/andrew"),
+      sessionAgent: async () => sessionWith("freedom/andrew"),
     };
     const installed = await installGuard(port, { state: () => "VERIFIED" });
     expect(installed.ok).toBe(true);
@@ -325,7 +322,7 @@ describe("installGuard", () => {
         toolCalls++;
         return reg(log, "tool");
       },
-      sessionGet: async () => sessionWith(undefined),
+      sessionAgent: async () => sessionWith(undefined),
     };
     expect(await installGuard(port, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "permission hook failed", residual: 0 });
     expect(toolCalls).toBe(0);
@@ -339,7 +336,7 @@ describe("installGuard", () => {
       toolHook: async (): Promise<NativeRegistration> => {
         throw new Error("hook failed");
       },
-      sessionGet: async () => sessionWith(undefined),
+      sessionAgent: async () => sessionWith(undefined),
     };
     expect(await installGuard(port, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "hook failed", residual: 0 });
     expect(log).toEqual(["dispose:permission"]);
@@ -357,10 +354,33 @@ describe("installGuard", () => {
       toolHook: async (): Promise<NativeRegistration> => {
         throw new Error("hook failed");
       },
-      sessionGet: async () => sessionWith(undefined),
+      sessionAgent: async () => sessionWith(undefined),
     };
     expect(await installGuard(port, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "hook failed", residual: 1 });
     expect(disposeCalls).toBe(1);
+  });
+
+  it("a rejection value that cannot be stringified still resolves with a fixed message (never rejects)", async () => {
+    const unprintable = Object.create(null) as unknown; // `String(value)` throws a TypeError for it
+    const log: string[] = [];
+    const first = {
+      permissionHook: async (): Promise<NativeRegistration> => {
+        throw unprintable;
+      },
+      toolHook: async () => reg(log, "tool"),
+      sessionAgent: async () => sessionWith(undefined),
+    };
+    expect(await installGuard(first, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "unprintable error", residual: 0 });
+    const second = {
+      permissionHook: async () => reg(log, "permission"),
+      toolHook: async (): Promise<NativeRegistration> => {
+        throw unprintable;
+      },
+      sessionAgent: async () => sessionWith(undefined),
+    };
+    // The withdrawal result is kept even though the error cannot be formatted.
+    expect(await installGuard(second, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "unprintable error", residual: 0 });
+    expect(log).toEqual(["dispose:permission"]);
   });
 });
 

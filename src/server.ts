@@ -59,7 +59,9 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
   for (const warning of parsed.warnings) log(warning);
 
   const port = createNativePort(ctx as FreedomContext);
-  const registry = new AgentRegistry(port);
+  const registry = new AgentRegistry(port, () =>
+    log("the agent.updated stream was lost: agent definitions can no longer be verified, so Freedom stays fail-closed until the host is restarted"),
+  );
 
   const installed = await installGuard(port, registry);
   if (!installed.ok) {

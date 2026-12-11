@@ -55,6 +55,9 @@ export interface ExecuteBeforeEvent {
 /** `agent: undefined` means the read succeeded and the agent is absent. */
 export type AgentRead = { ok: true; agent: AgentView | undefined } | { ok: false; reason: string };
 
+/** The agent recorded on a session, read through `session.get` only (no conversation history). */
+export type SessionAgentRead = { ok: true; agent: string | undefined } | { ok: false; reason: string };
+
 export interface NativePort {
   /** `ctx.agent.transform`. The callback must be synchronous and must not throw. */
   agentTransform(cb: (editor: AgentEditor) => void): Promise<NativeRegistration>;
@@ -66,6 +69,12 @@ export interface NativePort {
   /** `ctx.tool.hook("execute.before", cb)`. */
   toolHook(cb: (event: ExecuteBeforeEvent) => Promise<void>): Promise<NativeRegistration>;
   sessionGet(id: string): Promise<SessionRead>;
+  /**
+   * The session's agent ID, from `session.get` alone. The Permission Guard uses it to fill in a missing
+   * `event.agent`; unlike `sessionGet` it never reads the conversation, so it adds no history-sized wait to a
+   * permission evaluation. `agent: undefined` means the session is absent or has no agent.
+   */
+  sessionAgent(id: string): Promise<SessionAgentRead>;
   /** Never passes `location` (N1). Rejects on failure or an invalid id. */
   sessionCreate(i: { parentID: string; agent: string; title: string }): Promise<{ id: string }>;
   sessionMove(id: string, directory: string): Promise<void>;
@@ -200,6 +209,17 @@ export function createNativePort(ctx: FreedomContext): NativePort {
         idleness: await classify(ctx, id, info.time),
       };
       return { ok: true, session };
+    },
+
+    async sessionAgent(id) {
+      try {
+        const info = await readSession(id);
+        if (info === undefined) return { ok: true, agent: undefined };
+        if (info.id !== id || !optStr(info.agent)) return { ok: false, reason: "session.get returned a malformed session" };
+        return { ok: true, agent: info.agent };
+      } catch (e) {
+        return { ok: false, reason: msg(e) };
+      }
     },
 
     async sessionCreate({ parentID, agent, title }) {

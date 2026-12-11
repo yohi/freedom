@@ -84,6 +84,9 @@ at `ask`, so even a global `shell *` allow still yields an approval request
   This blocks tools that skip permission checks, including Code Mode calls.
 - Identity classes: `FREEDOM` (guarded), `NON_FREEDOM` (not affected), and
   `UNIDENTIFIED` (an `allow` becomes `ask`; `execute.before` blocks).
+  A `FREEDOM` ID whose agent collided with a user-defined agent of the same
+  name (state `COLLIDED_DISPOSED`) is no longer guarded: that user-defined
+  agent runs under the host's own permissions.
 - Setup order: both guard hooks are registered before any agent. If the guard
   cannot be installed, no agent is registered. On a failure or at cleanup the
   agents are withdrawn first, and the guard is withdrawn only after every agent
@@ -119,8 +122,13 @@ See [spec section 13][spec].
   user's OS rights.
 - A plugin hook registered after Freedom may rewrite `event.tool` after the
   guard check. This is host behavior outside Freedom's control.
+- Likewise, a later `evaluate` hook may overwrite the effect Freedom set (for
+  example turn kira's `shell` `ask` back into `allow`). Freedom does not use
+  any host mechanism to cap the final effect, so such hooks are outside the
+  supported scope.
 - After the `agent.updated` stream is lost, Freedom stays fail-closed until
-  restart.
+  restart. It logs one `[freedom]` error when this happens (not on a normal
+  shutdown).
 - Absent-agent detection depends on the host's error text.
 - MCP paths and real-LLM usefulness were not exercised.
 
@@ -134,8 +142,10 @@ bun run build
 FREEDOM_INTEGRATION=1 bun run test:integration
 ```
 
-The integration suite runs in an isolated `env -i` environment with a mock
-LLM. It downloads the pinned v2.5.1 tarball once into a per-user cache
+The integration suite starts the host and the mock LLM through `runner.sh`,
+which runs them under `env -i` with a per-run HOME and XDG directories. Only
+those processes are isolated: `bun run build`, `bun pm pack` and
+`fetch-host.sh` run in the parent's environment (inherited). It downloads the pinned v2.5.1 tarball once into a per-user cache
 (`${TMPDIR:-/tmp}/freedom-host-cache-<uid>`). Each run copies the tarball into
 its own run directory, checks the SHA-256 of that copy, and extracts a fresh
 binary from it. An extracted binary is never reused.

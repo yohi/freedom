@@ -10,7 +10,7 @@ export type Identity = { kind: "FREEDOM"; id: string } | { kind: "NON_FREEDOM"; 
 export interface GuardDeps {
   /** The registry's per-agent state (spec 6.4). */
   state(id: string): AgentState;
-  sessionGet: NativePort["sessionGet"];
+  sessionAgent: NativePort["sessionAgent"];
 }
 
 type Effect = EvaluateEvent["effect"];
@@ -89,9 +89,9 @@ const UNIDENTIFIED_TARGET = (received: Effect): { effect: Effect; message?: stri
 async function resolveEvaluateIdentity(event: EvaluateEvent, deps: GuardDeps): Promise<Identity> {
   const direct = classify(event.agent);
   if (direct.kind !== "UNIDENTIFIED") return direct;
-  const read = await deps.sessionGet(event.sessionID);
-  if (!read.ok || read.session === undefined) return { kind: "UNIDENTIFIED" };
-  return classify(read.session.agent);
+  const read = await deps.sessionAgent(event.sessionID);
+  if (!read.ok) return { kind: "UNIDENTIFIED" };
+  return classify(read.agent);
 }
 
 /**
@@ -157,17 +157,24 @@ export type GuardInstall =
   | { ok: true; registrations: NativeRegistration[] }
   | { ok: false; error: string; residual: number };
 
-const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** Never throws: `String(e)` itself throws for values such as `Object.create(null)`. */
+const message = (e: unknown): string => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    return "unprintable error";
+  }
+};
 
 /**
  * Registers both guard hooks through the port (the guard never sees ctx: spec 4, ledger R13). Never rejects. If the
  * second registration fails, the first is disposed and the outcome of that disposal is reported.
  */
 export async function installGuard(
-  port: Pick<NativePort, "permissionHook" | "toolHook" | "sessionGet">,
+  port: Pick<NativePort, "permissionHook" | "toolHook" | "sessionAgent">,
   registry: { state(id: string): AgentState },
 ): Promise<GuardInstall> {
-  const deps: GuardDeps = { state: (id) => registry.state(id), sessionGet: (id) => port.sessionGet(id) };
+  const deps: GuardDeps = { state: (id) => registry.state(id), sessionAgent: (id) => port.sessionAgent(id) };
   let evaluate: NativeRegistration;
   try {
     evaluate = await port.permissionHook((event) => onEvaluate(event, deps));

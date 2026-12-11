@@ -81,7 +81,14 @@ export class AgentRegistry {
   private registerCalled = false;
   private disposing: Promise<DisposeResult> | undefined;
 
-  constructor(private readonly port: Pick<NativePort, "agentGet" | "agentTransform" | "agentUpdates">) {
+  /**
+   * `onStreamLost` is called at most once, when the stream is lost (never for the abort caused by `dispose()`), so
+   * the user learns that Freedom degraded and needs a restart. It must not throw; a throw is swallowed.
+   */
+  constructor(
+    private readonly port: Pick<NativePort, "agentGet" | "agentTransform" | "agentUpdates">,
+    private readonly onStreamLost?: () => void,
+  ) {
     for (const spec of AGENT_SPECS) {
       this.entries.set(spec.id, {
         spec,
@@ -219,6 +226,11 @@ export class AgentRegistry {
     for (const entry of this.entries.values()) {
       if (entry.state === "COLLIDED_DISPOSED" || entry.state === "UNRESOLVED") continue;
       this.apply(entry, { state: "UNKNOWN" });
+    }
+    try {
+      this.onStreamLost?.();
+    } catch {
+      // A failing notification must not disturb the fail-closed state.
     }
   }
 

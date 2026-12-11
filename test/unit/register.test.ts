@@ -607,6 +607,45 @@ describe("AgentRegistry stream loss (R11)", () => {
     expect(await registry.status(kira.id)).toEqual({ state: "UNKNOWN" });
   });
 
+  it("notifies once when the stream is lost (end, error or failed subscribe), never on dispose()", async () => {
+    for (const lose of [(f: Fake) => f.endStream("end"), (f: Fake) => f.endStream(new Error("stream broke"))]) {
+      const fake = new Fake(allGood);
+      const notified: number[] = [];
+      const registry = new AgentRegistry(createNativePort(fake.ctx()), () => notified.push(1));
+      await registry.register();
+      await registry.recheck();
+      lose(fake);
+      await flush();
+      fake.emit();
+      await flush();
+      expect(notified).toEqual([1]);
+    }
+    const throwing = new Fake(allGood);
+    throwing.subscribeThrows = new Error("no events");
+    const onSubscribe: number[] = [];
+    await new AgentRegistry(createNativePort(throwing.ctx()), () => onSubscribe.push(1)).register();
+    expect(onSubscribe).toEqual([1]);
+
+    const disposed = new Fake(allGood);
+    const none: number[] = [];
+    const registry = new AgentRegistry(createNativePort(disposed.ctx()), () => none.push(1));
+    await registry.register();
+    await registry.dispose();
+    await flush();
+    expect(none).toEqual([]);
+  });
+
+  it("a throwing notification does not disturb the degraded state", async () => {
+    const fake = new Fake(allGood);
+    const registry = new AgentRegistry(createNativePort(fake.ctx()), () => {
+      throw new Error("log failed");
+    });
+    await registry.register();
+    fake.endStream("end");
+    await flush();
+    expect(registry.degraded).toBe(true);
+  });
+
   it("abort through dispose() does NOT degrade", async () => {
     const { fake, registry } = await setup(allGood);
     await registry.recheck();
@@ -787,6 +826,33 @@ const notFound = () => Object.assign(new Error("not found"), { _tag: "Session.No
 describe("native port", () => {
   it("G3_CONFIRMED is false until gate G3 passes", () => {
     expect(G3_CONFIRMED).toBe(false);
+  });
+
+  it("sessionAgent reads the agent from session.get alone, never the conversation", async () => {
+    const fake = new Fake(allGood);
+    fake.session.get = async () => sessionInfo();
+    fake.session.context = async () => {
+      throw new Error("session.context must not be called");
+    };
+    const r = await createNativePort(fake.ctx()).sessionAgent("ses_child");
+    expect(r.ok).toBe(true);
+    expect(r.ok && typeof r.agent).toBe("string");
+  });
+
+  it("sessionAgent: absent session → agent undefined; get failure and malformed session → {ok:false}", async () => {
+    const absent = new Fake(allGood);
+    absent.session.get = async () => {
+      throw notFound();
+    };
+    expect(await createNativePort(absent.ctx()).sessionAgent("ses_child")).toEqual({ ok: true, agent: undefined });
+    const failing = new Fake(allGood);
+    failing.session.get = async () => {
+      throw new Error("db locked");
+    };
+    expect(await createNativePort(failing.ctx()).sessionAgent("ses_child")).toEqual({ ok: false, reason: "db locked" });
+    const malformed = new Fake(allGood);
+    malformed.session.get = async () => ({ ...sessionInfo(), agent: 42 });
+    expect((await createNativePort(malformed.ctx()).sessionAgent("ses_child")).ok).toBe(false);
   });
 
   it("sessionGet maps a session.get failure to {ok:false}", async () => {
