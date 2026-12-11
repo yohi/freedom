@@ -150,20 +150,40 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
 }
 
 /**
- * Registers both guard hooks through the port (the guard never sees ctx: spec 4, ledger R13). If the second
- * registration fails, the first is disposed and the error is rethrown.
+ * Result of `installGuard`. `residual` counts hooks that were registered but whose withdrawal could not be confirmed
+ * (their dispose rejected): such a hook may still be active, so the caller must not report "nothing registered".
+ */
+export type GuardInstall =
+  | { ok: true; registrations: NativeRegistration[] }
+  | { ok: false; error: string; residual: number };
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Registers both guard hooks through the port (the guard never sees ctx: spec 4, ledger R13). Never rejects. If the
+ * second registration fails, the first is disposed and the outcome of that disposal is reported.
  */
 export async function installGuard(
   port: Pick<NativePort, "permissionHook" | "toolHook" | "sessionGet">,
   registry: { state(id: string): AgentState },
-): Promise<NativeRegistration[]> {
+): Promise<GuardInstall> {
   const deps: GuardDeps = { state: (id) => registry.state(id), sessionGet: (id) => port.sessionGet(id) };
-  const evaluate = await port.permissionHook((event) => onEvaluate(event, deps));
+  let evaluate: NativeRegistration;
+  try {
+    evaluate = await port.permissionHook((event) => onEvaluate(event, deps));
+  } catch (e) {
+    return { ok: false, error: message(e), residual: 0 };
+  }
   try {
     const tool = await port.toolHook((event) => onExecuteBefore(event, deps));
-    return [evaluate, tool];
+    return { ok: true, registrations: [evaluate, tool] };
   } catch (e) {
-    await evaluate.dispose().catch(() => {});
-    throw e;
+    const withdrawn = await Promise.resolve()
+      .then(() => evaluate.dispose())
+      .then(
+        () => true,
+        () => false,
+      );
+    return { ok: false, error: message(e), residual: withdrawn ? 0 : 1 };
   }
 }

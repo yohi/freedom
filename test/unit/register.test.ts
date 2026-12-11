@@ -83,6 +83,10 @@ class Fake {
   signal: AbortSignal | undefined;
   subscribeTypes: readonly string[] | undefined;
   disposeImpl: (reg: Reg) => Promise<void> = async () => {};
+  /** Spec IDs whose `agent.transform` registration rejects. */
+  transformFails = new Set<string>();
+  transformCalls = 0;
+  subscribeCalls = 0;
   private queue: unknown[] = [];
   /** Stream control: "open" (normal), "end" (ends cleanly), or an Error the stream rejects with. */
   private streamEnd: "open" | "end" | Error = "open";
@@ -116,6 +120,8 @@ class Fake {
           // Discover which spec this transform registers by running it on an empty editor.
           const probe = makeEditor();
           cb(probe.editor);
+          self.transformCalls++;
+          if (self.transformFails.has([...probe.agents.keys()][0]!)) throw new Error("transform failed");
           const reg: Reg = { spec: [...probe.agents.keys()][0], cb, disposed: false, disposeCalls: 0 };
           self.regs.push(reg);
           return {
@@ -142,6 +148,7 @@ class Fake {
       },
       event: {
         subscribe: (opts?: { types?: readonly string[]; signal?: AbortSignal }) => {
+          self.subscribeCalls++;
           if (self.subscribeThrows) throw self.subscribeThrows;
           self.signal = opts?.signal;
           self.subscribeTypes = opts?.types;
@@ -552,7 +559,7 @@ describe("AgentRegistry stream loss (R11)", () => {
     fake.subscribeThrows = new Error("no events");
     const ctx = fake.ctx();
     const registry = new AgentRegistry(createNativePort(ctx));
-    await expect(registry.register()).resolves.toBeUndefined();
+    await expect(registry.register()).resolves.toEqual({ ok: true });
     expect(fake.regs.length).toBe(3);
     expect(registry.degraded).toBe(true);
     await registry.recheck();
@@ -608,6 +615,138 @@ describe("AgentRegistry stream loss (R11)", () => {
     expect(fake.signal?.aborted).toBe(true);
     expect(registry.degraded).toBe(false);
     expect(registry.state(kira.id)).toBe("VERIFIED");
+  });
+});
+
+describe("AgentRegistry registration result (F-002)", () => {
+  it("register() reports success", async () => {
+    const fake = new Fake(allGood);
+    const registry = new AgentRegistry(createNativePort(fake.ctx()));
+    expect(await registry.register()).toEqual({ ok: true });
+    expect(fake.regs.map((r) => r.spec)).toEqual(AGENT_SPECS.map((s) => s.id));
+    expect(fake.subscribeCalls).toBe(1);
+  });
+
+  it("a failing transform stops registration and reports which agent failed and which were registered", async () => {
+    const fake = new Fake(allGood);
+    fake.transformFails.add("freedom/andrew");
+    const registry = new AgentRegistry(createNativePort(fake.ctx()));
+    expect(await registry.register()).toEqual({ ok: false, failed: "freedom/andrew", registered: [kira.id] });
+    expect(fake.transformCalls).toBe(2); // meyrin is never attempted
+    expect(fake.regs.map((r) => r.spec)).toEqual([kira.id]);
+    expect(fake.subscribeCalls).toBe(0);
+    // An incompletely registered registry never reads agents: every agent stays UNKNOWN (guarded).
+    expect(registry.state(kira.id)).toBe("UNKNOWN");
+    await registry.recheck();
+    await flush();
+    expect(fake.getCalls).toEqual([]);
+    expect(await registry.dispose()).toEqual({ confirmed: true, residual: [] });
+    expect(fake.registrationFor(kira.id)!.disposeCalls).toBe(1);
+  });
+
+  it("before register() completes the registry makes no host call (it may exist before the guard is installed)", async () => {
+    const fake = new Fake(allGood);
+    const registry = new AgentRegistry(createNativePort(fake.ctx()));
+    for (const s of AGENT_SPECS) expect(registry.state(s.id)).toBe("UNKNOWN");
+    expect(await registry.status(kira.id)).toEqual({ state: "UNKNOWN" });
+    await registry.recheck();
+    await flush();
+    expect(fake.getCalls).toEqual([]);
+    expect(fake.transformCalls).toBe(0);
+    expect(fake.subscribeCalls).toBe(0);
+    // After registration the lazy first recheck works as before.
+    await registry.register();
+    expect(registry.state(kira.id)).toBe("UNKNOWN");
+    await flush();
+    expect(registry.state(kira.id)).toBe("VERIFIED");
+  });
+});
+
+describe("AgentRegistry dispose result (F-002)", () => {
+  it("confirms only when every registration's dispose resolved", async () => {
+    const { registry } = await setup(allGood);
+    expect(await registry.dispose()).toEqual({ confirmed: true, residual: [] });
+  });
+
+  it("a dispose that rejects is reported as residual (attempted is not confirmed)", async () => {
+    const { fake, registry } = await setup(allGood);
+    fake.disposeImpl = async (reg) => {
+      if (reg.spec === "freedom/andrew") throw new Error("dispose failed");
+    };
+    expect(await registry.dispose()).toEqual({ confirmed: false, residual: ["freedom/andrew"] });
+    expect(fake.regs.every((r) => r.disposeCalls === 1)).toBe(true);
+  });
+
+  it("a dispose that throws synchronously is reported as residual", async () => {
+    const fake = new Fake(allGood);
+    const port = createNativePort(fake.ctx());
+    const registry = new AgentRegistry({
+      ...port,
+      agentTransform: async (cb) => {
+        const reg = await port.agentTransform(cb);
+        return fake.regs.length === 1
+          ? {
+              dispose: () => {
+                throw new Error("sync throw");
+              },
+            }
+          : reg;
+      },
+    });
+    await registry.register();
+    expect(await registry.dispose()).toEqual({ confirmed: false, residual: [kira.id] });
+  });
+
+  it("a second dispose() call disposes nothing again and returns the same result", async () => {
+    const { fake, registry } = await setup(allGood);
+    fake.disposeImpl = async (reg) => {
+      if (reg.spec === meyrin.id) throw new Error("dispose failed");
+    };
+    const first = await registry.dispose();
+    const second = await registry.dispose();
+    expect(second).toEqual(first);
+    expect(first).toEqual({ confirmed: false, residual: [meyrin.id] });
+    expect(fake.regs.every((r) => r.disposeCalls === 1)).toBe(true);
+  });
+
+  it("dispose() during an in-flight collision dispose awaits it instead of disposing twice", async () => {
+    const gate = deferred<void>();
+    const { fake, registry } = await setup(collision(() => configMeyrin(false)));
+    fake.disposeImpl = async (reg) => {
+      if (reg.spec === meyrin.id) await gate.promise;
+    };
+    const rechecking = registry.recheck();
+    for (let i = 0; i < 20 && fake.registrationFor(meyrin.id)!.disposeCalls === 0; i++) await flush(2);
+    expect(fake.registrationFor(meyrin.id)!.disposeCalls).toBe(1); // collision dispose is in flight
+    let settled = false;
+    const disposing = registry.dispose().then((r) => {
+      settled = true;
+      return r;
+    });
+    await flush();
+    expect(settled).toBe(false); // waits for the collision dispose to finish
+    gate.resolve();
+    expect(await disposing).toEqual({ confirmed: true, residual: [] });
+    await rechecking;
+    expect(fake.registrationFor(meyrin.id)!.disposeCalls).toBe(1);
+  });
+
+  it("an in-flight collision dispose that rejects makes dispose() report that agent as residual", async () => {
+    const gate = deferred<void>();
+    const { fake, registry } = await setup(collision(() => configMeyrin(false)));
+    fake.disposeImpl = async (reg) => {
+      if (reg.spec === meyrin.id) {
+        await gate.promise;
+        throw new Error("dispose failed");
+      }
+    };
+    const rechecking = registry.recheck();
+    for (let i = 0; i < 20 && fake.registrationFor(meyrin.id)!.disposeCalls === 0; i++) await flush(2);
+    const disposing = registry.dispose();
+    gate.resolve();
+    expect(await disposing).toEqual({ confirmed: false, residual: [meyrin.id] });
+    await rechecking;
+    expect(fake.registrationFor(meyrin.id)!.disposeCalls).toBe(1);
   });
 });
 

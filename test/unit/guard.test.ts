@@ -305,15 +305,34 @@ describe("installGuard", () => {
       },
       sessionGet: async () => sessionWith("freedom/andrew"),
     };
-    const regs = await installGuard(port, { state: () => "VERIFIED" });
-    expect(regs).toHaveLength(2);
+    const installed = await installGuard(port, { state: () => "VERIFIED" });
+    expect(installed.ok).toBe(true);
+    expect(installed.ok && installed.registrations).toHaveLength(2);
     const e = evalEvent({ action: "shell", effect: "allow" });
     await evaluateCb!(e);
     expect(e.effect).toBe("deny");
     await expectBlocked(toolCb!(execEvent("shell", "freedom/andrew")));
   });
 
-  it("disposes the evaluate hook when execute.before registration fails", async () => {
+  it("evaluate (permission hook) registration fails: nothing registered, nothing to withdraw", async () => {
+    const log: string[] = [];
+    let toolCalls = 0;
+    const port = {
+      permissionHook: async (): Promise<NativeRegistration> => {
+        throw new Error("permission hook failed");
+      },
+      toolHook: async () => {
+        toolCalls++;
+        return reg(log, "tool");
+      },
+      sessionGet: async () => sessionWith(undefined),
+    };
+    expect(await installGuard(port, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "permission hook failed", residual: 0 });
+    expect(toolCalls).toBe(0);
+    expect(log).toEqual([]);
+  });
+
+  it("execute.before registration fails: the evaluate hook is withdrawn and the withdrawal is confirmed", async () => {
     const log: string[] = [];
     const port = {
       permissionHook: async () => reg(log, "permission"),
@@ -322,8 +341,26 @@ describe("installGuard", () => {
       },
       sessionGet: async () => sessionWith(undefined),
     };
-    await expect(installGuard(port, { state: () => "VERIFIED" })).rejects.toThrow("hook failed");
+    expect(await installGuard(port, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "hook failed", residual: 0 });
     expect(log).toEqual(["dispose:permission"]);
+  });
+
+  it("execute.before registration fails and withdrawing the evaluate hook fails: reported as residual, not as withdrawn", async () => {
+    let disposeCalls = 0;
+    const port = {
+      permissionHook: async (): Promise<NativeRegistration> => ({
+        dispose: async () => {
+          disposeCalls++;
+          throw new Error("dispose failed");
+        },
+      }),
+      toolHook: async (): Promise<NativeRegistration> => {
+        throw new Error("hook failed");
+      },
+      sessionGet: async () => sessionWith(undefined),
+    };
+    expect(await installGuard(port, { state: () => "VERIFIED" })).toEqual({ ok: false, error: "hook failed", residual: 1 });
+    expect(disposeCalls).toBe(1);
   });
 });
 

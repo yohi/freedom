@@ -2,27 +2,58 @@ import { describe, expect, it, vi } from "vitest";
 import plugin, { setup } from "../../src/server.js";
 import { AGENT_SPECS } from "../../src/agents/catalog.js";
 
-/** Fake plugin ctx that records every registration and disposal. */
-function makeCtx(options: unknown, opts: { failToolHook?: boolean } = {}) {
-  const calls = { agentTransform: 0, toolTransform: 0, permissionHooks: [] as string[], toolHooks: [] as string[], other: [] as string[] };
+type Fail = {
+  /** Registration rejects. */
+  permissionHook?: boolean;
+  toolHook?: boolean;
+  /** 1-based index of the agent.transform call that rejects. */
+  agentTransform?: number;
+  /** Dispose rejects. */
+  permissionDispose?: boolean;
+  toolDispose?: boolean;
+  /** 1-based agent registration indexes whose dispose rejects. */
+  agentDispose?: number[];
+  /** Agent disposes resolve only after this many macrotasks (to prove hooks wait for them). */
+  agentDisposeDelay?: number;
+};
+
+/** Fake plugin ctx that records every registration and disposal, in order. */
+function makeCtx(options: unknown, fail: Fail = {}) {
+  const calls = { agentTransform: 0, toolTransform: 0, agentGet: 0, permissionHooks: [] as string[], toolHooks: [] as string[], other: [] as string[] };
+  const order: string[] = [];
   const disposed: string[] = [];
-  const reg = (label: string) => ({ dispose: async () => void disposed.push(label) });
+  const disposeCalls: Record<string, number> = {};
+  const reg = (label: string, rejects = false, delay = 0) => ({
+    dispose: async () => {
+      disposeCalls[label] = (disposeCalls[label] ?? 0) + 1;
+      for (let i = 0; i < delay; i++) await new Promise((r) => setTimeout(r, 0));
+      order.push(`dispose:${label}`);
+      if (rejects) throw new Error(`dispose ${label} failed`);
+      disposed.push(label);
+    },
+  });
   const ctx = {
     options,
     agent: {
       transform: async () => {
         calls.agentTransform++;
-        return reg(`agent#${calls.agentTransform}`);
+        const n = calls.agentTransform;
+        if (fail.agentTransform === n) throw new Error(`agent transform ${n} failed`);
+        order.push(`register:agent#${n}`);
+        return reg(`agent#${n}`, fail.agentDispose?.includes(n) ?? false, fail.agentDisposeDelay ?? 0);
       },
       get: async () => {
+        calls.agentGet++;
         throw new Error("Agent not found");
       },
     },
     event: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}) }) }) },
     permission: {
       hook: async (name: string) => {
+        if (fail.permissionHook) throw new Error("permission hook failed");
         calls.permissionHooks.push(name);
-        return reg(`permission:${name}`);
+        order.push(`register:permission:${name}`);
+        return reg(`permission:${name}`, fail.permissionDispose ?? false);
       },
     },
     tool: {
@@ -31,18 +62,27 @@ function makeCtx(options: unknown, opts: { failToolHook?: boolean } = {}) {
         return reg("tool.transform");
       },
       hook: async (name: string) => {
-        if (opts.failToolHook) throw new Error("hook failed");
+        if (fail.toolHook) throw new Error("hook failed");
         calls.toolHooks.push(name);
-        return reg(`tool:${name}`);
+        order.push(`register:tool:${name}`);
+        return reg(`tool:${name}`, fail.toolDispose ?? false);
       },
     },
     session: new Proxy({}, { get: (_t, k: string) => () => (calls.other.push(`session.${k}`), Promise.reject(new Error("unused"))) }),
     worktree: new Proxy({}, { get: (_t, k: string) => () => (calls.other.push(`worktree.${k}`), Promise.reject(new Error("unused"))) }),
   };
-  return { ctx: ctx as never, calls, disposed };
+  return { ctx: ctx as never, calls, disposed, order, disposeCalls };
 }
 
 const quiet = () => vi.spyOn(console, "error").mockImplementation(() => {});
+const logged = (spy: ReturnType<typeof quiet>) => spy.mock.calls.map((c) => String(c[0]));
+const GUARD = ["permission:evaluate", "tool:execute.before"];
+const AGENTS = AGENT_SPECS.map((_s, i) => `agent#${i + 1}`);
+const indexOf = (order: string[], entry: string) => {
+  const i = order.indexOf(entry);
+  expect(i, `${entry} in ${order.join(", ")}`).toBeGreaterThanOrEqual(0);
+  return i;
+};
 
 describe("plugin entry", () => {
   it("is Plugin.define({ id: freedom, setup })", () => {
@@ -76,14 +116,53 @@ describe("plugin entry", () => {
     expect(calls.toolTransform).toBe(0);
   });
 
-  it("cleanup disposes every registration", async () => {
-    const { ctx, calls, disposed } = makeCtx({});
+  it("both guard hooks are registered before any Freedom agent, and setup reads no agent", async () => {
+    const { ctx, calls, order } = makeCtx({});
+    await setup(ctx);
+    expect(order).toEqual([...GUARD.map((g) => `register:${g}`), ...AGENTS.map((a) => `register:${a}`)]);
+    expect(calls.agentGet).toBe(0);
+  });
+
+  it("cleanup disposes every registration, agents before guard hooks (even when agent disposal is slow)", async () => {
+    const { ctx, calls, disposed, order } = makeCtx({}, { agentDisposeDelay: 3 });
     const cleanup = await setup(ctx);
     expect(disposed).toEqual([]);
     await cleanup?.();
     expect(disposed).toHaveLength(calls.agentTransform + 2);
-    expect(disposed).toContain("permission:evaluate");
-    expect(disposed).toContain("tool:execute.before");
+    const lastAgent = Math.max(...AGENTS.map((a) => indexOf(order, `dispose:${a}`)));
+    for (const g of GUARD) expect(indexOf(order, `dispose:${g}`)).toBeGreaterThan(lastAgent);
+  });
+
+  it("cleanup called again (sequentially or concurrently) disposes nothing twice", async () => {
+    const { ctx, disposeCalls } = makeCtx({}, { agentDisposeDelay: 2 });
+    const cleanup = await setup(ctx);
+    await Promise.all([cleanup(), cleanup()]);
+    await cleanup();
+    expect(Object.values(disposeCalls).every((n) => n === 1)).toBe(true);
+    expect(Object.keys(disposeCalls).sort()).toEqual([...AGENTS, ...GUARD].sort());
+  });
+
+  it("cleanup: an agent whose withdrawal is unconfirmed keeps the guard in place and is reported", async () => {
+    const spy = quiet();
+    const { ctx, disposed, disposeCalls } = makeCtx({}, { agentDispose: [2] });
+    const cleanup = await setup(ctx);
+    await cleanup();
+    expect(disposed).toEqual(["agent#1", "agent#3"]);
+    for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
+    expect(logged(spy).some((l) => l.includes("freedom/andrew") && l.includes("guard stays"))).toBe(true);
+    await cleanup();
+    expect(disposeCalls["agent#2"]).toBe(1); // no second dispose
+    spy.mockRestore();
+  });
+
+  it("cleanup: a guard hook whose withdrawal fails is reported", async () => {
+    const spy = quiet();
+    const { ctx, disposed } = makeCtx({}, { toolDispose: true });
+    const cleanup = await setup(ctx);
+    await cleanup();
+    expect(disposed).toEqual([...AGENTS, "permission:evaluate"]);
+    expect(logged(spy).some((l) => l.includes("cleanup") && l.includes("guard hook"))).toBe(true);
+    spy.mockRestore();
   });
 
   it("no option enables session preparation", async () => {
@@ -103,15 +182,91 @@ describe("plugin entry", () => {
     spy.mockRestore();
   });
 
-  it("a failing registration step disposes what was registered and registers nothing", async () => {
+  it("permission (evaluate) hook registration fails: no Freedom agent and no other hook is registered", async () => {
     const spy = quiet();
-    const { ctx, calls, disposed } = makeCtx({}, { failToolHook: true });
+    const { ctx, calls, disposed } = makeCtx({}, { permissionHook: true });
+    const cleanup = await setup(ctx);
+    expect(calls.agentTransform).toBe(0);
+    expect(calls.toolHooks).toEqual([]);
+    expect(disposed).toEqual([]);
+    expect(logged(spy)).toContain("[freedom] setup failed, nothing registered: permission hook failed");
+    await cleanup();
+    expect(disposed).toEqual([]);
+    spy.mockRestore();
+  });
+
+  it("execute.before hook registration fails: no Freedom agent is registered and the evaluate hook is withdrawn", async () => {
+    const spy = quiet();
+    const { ctx, calls, disposed, disposeCalls } = makeCtx({}, { toolHook: true });
     const cleanup = await setup(ctx);
     expect(calls.toolTransform).toBe(0);
-    expect(disposed).toContain("permission:evaluate");
-    expect(disposed).toHaveLength(calls.agentTransform + 1);
-    await cleanup?.();
-    expect(disposed).toHaveLength(calls.agentTransform + 1); // no double dispose
+    expect(calls.agentTransform).toBe(0);
+    expect(disposed).toEqual(["permission:evaluate"]);
+    expect(logged(spy)).toContain("[freedom] setup failed, nothing registered: hook failed");
+    await cleanup();
+    expect(disposeCalls["permission:evaluate"]).toBe(1); // no double dispose
+    spy.mockRestore();
+  });
+
+  it("execute.before fails and the evaluate hook cannot be withdrawn: reported as residual, never as nothing registered", async () => {
+    const spy = quiet();
+    const { ctx, calls } = makeCtx({}, { toolHook: true, permissionDispose: true });
+    await setup(ctx);
+    expect(calls.agentTransform).toBe(0);
+    const lines = logged(spy);
+    expect(lines.some((l) => l.includes("nothing registered"))).toBe(false);
+    expect(lines.some((l) => l.includes("setup failed") && l.includes("guard hook") && l.includes("could not be withdrawn"))).toBe(true);
+    spy.mockRestore();
+  });
+
+  it("an agent registration fails part-way: registered agents are withdrawn first, then the guard; later agents are never registered", async () => {
+    const spy = quiet();
+    const { ctx, calls, disposed, order, disposeCalls } = makeCtx({}, { agentTransform: 2 });
+    const cleanup = await setup(ctx);
+    expect(calls.agentTransform).toBe(2);
+    expect(disposed).toEqual(["agent#1", ...GUARD]);
+    for (const g of GUARD) expect(indexOf(order, `dispose:${g}`)).toBeGreaterThan(indexOf(order, "dispose:agent#1"));
+    expect(logged(spy)).toContain("[freedom] setup failed, nothing registered: agent registration failed for freedom/andrew");
+    await cleanup();
+    expect(Object.values(disposeCalls).every((n) => n === 1)).toBe(true);
+    spy.mockRestore();
+  });
+
+  it("an agent registration fails and a registered agent cannot be withdrawn: the guard stays and the residual agent is reported", async () => {
+    const spy = quiet();
+    const { ctx, disposed, disposeCalls } = makeCtx({}, { agentTransform: 3, agentDispose: [1] });
+    const cleanup = await setup(ctx);
+    expect(disposed).toEqual(["agent#2"]);
+    for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
+    const lines = logged(spy);
+    expect(lines.some((l) => l.includes("nothing registered"))).toBe(false);
+    expect(lines.some((l) => l.includes("setup failed") && l.includes("freedom/kira") && l.includes("guard stays"))).toBe(true);
+    await cleanup();
+    for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
+    expect(disposeCalls["agent#1"]).toBe(1);
+    spy.mockRestore();
+  });
+
+  it("an agent registration fails and a guard hook cannot be withdrawn: no agent remains, the residual hook is reported", async () => {
+    const spy = quiet();
+    const { ctx, disposed } = makeCtx({}, { agentTransform: 1, permissionDispose: true });
+    await setup(ctx);
+    expect(disposed).toEqual(["tool:execute.before"]);
+    const lines = logged(spy);
+    expect(lines.some((l) => l.includes("nothing registered"))).toBe(false);
+    expect(lines.some((l) => l.includes("setup failed") && l.includes("guard hook") && l.includes("could not be withdrawn"))).toBe(true);
+    spy.mockRestore();
+  });
+
+  it("setup never rejects into the host, whatever fails", async () => {
+    const spy = quiet();
+    const cases: Fail[] = [
+      { permissionHook: true },
+      { toolHook: true, permissionDispose: true },
+      { agentTransform: 1, agentDispose: [], toolDispose: true },
+      { agentTransform: 2, agentDispose: [1] },
+    ];
+    for (const fail of cases) await expect(setup(makeCtx({}, fail).ctx)).resolves.toBeTypeOf("function");
     spy.mockRestore();
   });
 });
