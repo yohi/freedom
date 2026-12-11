@@ -25,9 +25,24 @@ only:
 - Task 11 describes the Agent Library MVP and the held feature.
 - A test that detects the G3 failure as expected does not make G3 a PASS.
 
+## Limited correction: PR #3 review (F-001 to F-003)
+
+Local fixes to the existing design. They do not change the scope, the Permission Matrix, or any HOLD
+(Task 8 stays unimplemented, `G3_CONFIRMED` stays `false`).
+
+- F-001 (Task 6 harness): `fetch-host.sh DEST` caches only the tarball, copies it into the per-run
+  `DEST`, checks the SHA-256 of that copy, and extracts a fresh binary from it. No extracted binary is
+  reused. Cache directories must be owner-only real directories. Covered by
+  `test/integration/fetch-host.test.ts`.
+- F-002 (Tasks 6, 7, 9): the guard is installed before the agents are registered, `register()` and
+  `dispose()` report their outcome, and the guard is withdrawn only after every agent withdrawal is
+  confirmed (spec §4, setup and cleanup order).
+- F-003: the spec, this plan, and the README record the current gate results (G1 PASS, G2 PASS, G3
+  FAIL) and the MIT license decision.
+
 ## Global Constraints
 
-- Host target: OpenCode v2.5.1. Integration artifact: GitHub release `anomalyco/opencode` tag `v2.5.1` (commit `d98c6c183c72d0f9aa66108721b2a27c04936df2`), asset `opencode-linux-x64.tar.gz`. The SHA-256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def` is checked on the **tarball before extraction** (not on the extracted binary).
+- Host target: OpenCode v2.5.1. Integration artifact: GitHub release `anomalyco/opencode` tag `v2.5.1` (commit `d98c6c183c72d0f9aa66108721b2a27c04936df2`), asset `opencode-linux-x64.tar.gz`. The SHA-256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def` is checked on the **tarball before extraction** (not on the extracted binary). Only the tarball is cached; every run extracts a fresh binary from its own checked copy of the tarball (never a reused binary).
 - Do not use any `experimental.*` plugin API or flag, and do not enable release flags.
 - `@opencode/plugin` is a `peerDependency` `2.5.1` and an exact `devDependency` `2.5.1`; never bundled. `effect` is not declared (not imported; the SDK brings 4.1.0). No runtime dependencies. `typescript` and `vitest` are pinned exactly. No other dependencies.
 - `bun.lock` is committed; installs after Task 1 use `bun install --frozen-lockfile`.
@@ -265,7 +280,7 @@ test/integration/acceptance.test.ts  spec §11.3 items 1–8 (Task 10)
 - Produces:
   - `type AgentRead = { ok: true; agent: AgentView | undefined } | { ok: false; reason: string }`
   - `createNativePort(ctx): NativePort`, with methods `agentGet(id): Promise<AgentRead>`, `sessionGet(id): Promise<SessionRead>`, `sessionCreate`, `sessionMove`, `sessionRemove`, `worktreeRoots(projectID): Promise<string[]>`, and `projectOf(sessionID)`. `sessionGet` builds `idleness` from `session.get` (`time.busy` / `time.idle`) plus `session.context` per spec §8.3, and returns `"UNKNOWN"` for any read failure and whenever `G3_CONFIRMED` (a constant in `native.ts`, `false` until Step 5 passes) is `false`. There is no `session.active` path and no history-only fallback.
-  - `class AgentRegistry { constructor(ctx, port); register(): Promise<void>; state(id): AgentState; recheck(): Promise<void>; dispose(): Promise<void> }`
+  - `class AgentRegistry { constructor(port); register(): Promise<RegisterResult>; state(id): AgentState; recheck(): Promise<void>; dispose(): Promise<DisposeResult> }` (PR #3 correction: `register()` stops at the first failing registration and reports it; `dispose()` withdraws each registration once, awaits an in-flight collision dispose, and confirms only when every dispose resolved; no host call before `register()` succeeds)
 - [ ] **Step 1: Write the failing tests** (fake ctx with `agent.transform` returning disposable registrations and a scripted `agent.get`):
   - `registers one transform per spec`, setting `mode: "subagent"`, the full permission replacement `rulesFor(role)`, and `system` starting with the marker
   - `transform never overwrites existing id`: when `editor.get(id)` returns a value, `update` is not called
@@ -305,7 +320,7 @@ test/integration/acceptance.test.ts  spec §11.3 items 1–8 (Task 10)
   - `guardedRole(identity: Identity, state: (id) => AgentState): Role | undefined`: the role for `FREEDOM` in every state except `COLLIDED_DISPOSED`; `undefined` for `COLLIDED_DISPOSED` and `NON_FREEDOM`
   - `onEvaluate(event: { agent?: string; sessionID: string; action: string; effect: string; message?: string }, deps): Promise<void>`: identity from `event.agent`, else `sessionGet(event.sessionID).agent`; `UNIDENTIFIED` turns `allow` into `ask`
   - `onExecuteBefore(event: { tool: string; agent?: string; sessionID: string }, deps): Promise<void>`: identity from `event.agent` only; rejects with a `FreedomError` `GUARD_BLOCKED` for a guarded agent's tool outside the allowlist, and for `UNIDENTIFIED`
-  - `installGuard(ctx, registry, port): Promise<Registration[]>`
+  - `installGuard(port, registry): Promise<GuardInstall>` (PR #3 correction: never rejects; on failure it reports how many hooks could not be withdrawn)
 
 - [ ] **Step 1: Gate G1 (before any guard code).** Add `g1-probe.js`, a probe plugin that registers one subagent and an `execute.before` hook rejecting a fixed tool list, plus a probe tool that never calls `permission.assert`. Add `gate-G1-execute-before-blocks` to `gates.test.ts` covering spec §11.1 G1 (a), (b), (c), each asserting the tool body did not run (marker file absent) and the call failed. Run `FREEDOM_INTEGRATION=1 bun run test:integration -- gates`. **STOP** if any required case fails or is inconclusive: report to the Owner and apply the spec §11.2 HOLD (no agents registered, no release). Do not write the guard code in that case. Record (b-nested) as `NOT_APPLICABLE` if Code Mode is unreachable with default flags.
 - [ ] **Step 2: Write the failing unit tests:**
@@ -369,6 +384,11 @@ test/integration/acceptance.test.ts  spec §11.3 items 1–8 (Task 10)
 > **Agent Library MVP:** `setup` is `parseOptions` → `AgentRegistry.register` → `installGuard` only. No
 > `tool.transform`, no handoff hook. The second test becomes `valid options registers agents and guard
 > hooks, and no tool`.
+>
+> **PR #3 correction (F-002):** the order is `parseOptions` → `createNativePort` → `new AgentRegistry`
+> (no host call) → `installGuard` → `AgentRegistry.register`, with the failure and cleanup contract of
+> spec §4. Tests cover each guard hook failing, a partial guard rollback failing, a partial agent
+> registration, an agent withdrawal failing (guard kept), cleanup order, and repeated cleanup.
 
 **Files:**
 
@@ -415,6 +435,6 @@ test/integration/acceptance.test.ts  spec §11.3 items 1–8 (Task 10)
 
 - Create: `README.md`
 
-- [ ] **Step 1: Write** the README with these sections: purpose (link Issue #1), install (`opencode plugin add @yohi/freedom@<exact>` and the options example), usage (prepare, then native `subagent`), the Permission Matrix (link the spec), limits (spec §13 plus the gate and Task 10 outcomes: N1–N10, `VERIFIED` is integrity not authentication, resource-level defaults can be widened by user rules, no atomicity for cleanup or handoff, read-only is not a sandbox, unsupported hosts), and license TBD.
+- [ ] **Step 1: Write** the README with these sections: purpose (link Issue #1), install (`opencode plugin add @yohi/freedom@<exact>` and the options example), usage (prepare, then native `subagent`), the Permission Matrix (link the spec), limits (spec §13 plus the gate and Task 10 outcomes: N1–N10, `VERIFIED` is integrity not authentication, resource-level defaults can be widened by user rules, no atomicity for cleanup or handoff, read-only is not a sandbox, unsupported hosts), and the license (MIT, Owner decision 2026-12-11).
 - [ ] **Step 2: Run** `bunx markdownlint-cli2 README.md docs/**/*.md`. Expected: no errors.
 - [ ] **Step 3: Commit** `docs: READMEを追加`

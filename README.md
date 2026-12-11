@@ -21,8 +21,8 @@ fixed, so the host's model selection applies. It works without Justice.
 ## Status
 
 - Pre-release. Not published to npm. `package.json` has `private: true`.
-- License: the `LICENSE` file is MIT from the initial commit, but the spec
-  says the Owner must confirm the license before publication.
+- License: MIT (Owner decision). Publication still needs a separate Owner
+  approval.
 
 ## Install
 
@@ -84,6 +84,10 @@ at `ask`, so even a global `shell *` allow still yields an approval request
   This blocks tools that skip permission checks, including Code Mode calls.
 - Identity classes: `FREEDOM` (guarded), `NON_FREEDOM` (not affected), and
   `UNIDENTIFIED` (an `allow` becomes `ask`; `execute.before` blocks).
+- Setup order: both guard hooks are registered before any agent. If the guard
+  cannot be installed, no agent is registered. On a failure or at cleanup the
+  agents are withdrawn first, and the guard is withdrawn only after every agent
+  withdrawal is confirmed (spec section 4).
 
 ## Gate results
 
@@ -92,6 +96,10 @@ at `ask`, so even a global `shell *` allow still yields an approval request
 | G1: guard blocking through `execute.before` | PASS |
 | G2: disposal after a collision | PASS |
 | G3: idleness signal | FAIL |
+
+G1 and G2 were re-run in the PR #3 limited correction with a host binary
+extracted fresh from the SHA-256-checked tarball in each run: both PASS. The
+earlier `NOT_PROVEN` for G1 in the spec was the result before G1 was run.
 
 G3 failed because a prompt the host accepted but has not started is
 indistinguishable from a never-prompted child session. Session Preparation
@@ -127,6 +135,9 @@ FREEDOM_INTEGRATION=1 bun run test:integration
 ```
 
 The integration suite runs in an isolated `env -i` environment with a mock
-LLM. It downloads the pinned v2.5.1 tarball and checks its SHA-256.
+LLM. It downloads the pinned v2.5.1 tarball once into a per-user cache
+(`${TMPDIR:-/tmp}/freedom-host-cache-<uid>`). Each run copies the tarball into
+its own run directory, checks the SHA-256 of that copy, and extracts a fresh
+binary from it. An extracted binary is never reused.
 
 [spec]: docs/superpowers/specs/2026-12-11-freedom-mvp-design.md

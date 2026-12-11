@@ -114,6 +114,25 @@ src/
 Pure modules have no `ctx` access. `native.ts` is the only module that touches the plugin context,
 apart from `server.ts` wiring.
 
+**Setup and cleanup order** (limited correction of PR #3, F-002). `setup` runs: parse options → create
+the native port → create the `AgentRegistry` (no host call; it never reads agents before all agents are
+registered) → install both guard hooks → register the agents. The contract:
+
+- No Freedom agent is registered before both guard hooks are registered. If either hook fails, no agent
+  is registered.
+- If an agent registration fails, the agents registered so far are withdrawn first. The guard hooks are
+  withdrawn only when every agent withdrawal is confirmed (its `dispose()` resolved); otherwise the
+  guard stays in place.
+- Cleanup uses the same order and disposes each registration at most once. A collision dispose already
+  in flight (6.4) is awaited, not repeated.
+- Nothing is reported as withdrawn unless its `dispose()` resolved. A guard hook whose withdrawal
+  failed is reported as possibly still active.
+- `setup` never rejects. A rejection would make the host close the plugin scope and withdraw every
+  registration unconditionally, including a guard hook that protects an agent whose withdrawal is
+  unconfirmed. At unload the host closes the plugin scope after Freedom's cleanup and withdraws the
+  remaining registrations in reverse registration order, so agents go before the guard hooks (host
+  source v2.5.1, `core/src/plugin.ts`, `plugin/src/promise/adapter.ts`; not exercised at runtime).
+
 ## 5. Native API contract
 
 | Used API | Purpose | Basis |
@@ -121,7 +140,7 @@ apart from `server.ts` wiring.
 | `ctx.agent.transform`, `ctx.agent.get` | register and inspect agents | Docs |
 | `Registration.dispose()` | withdraw one agent's contribution | Docs |
 | `ctx.permission.hook("evaluate")` | tighten-only ceiling | Docs ("explicit deny is final"; the hook may set `deny`) |
-| `ctx.tool.hook("execute.before")` | block tools that skip permission checks and re-verify handoff | Docs (hook exists). Blocking: source evidence N9; runtime NOT_PROVEN → gate G1 |
+| `ctx.tool.hook("execute.before")` | block tools that skip permission checks and re-verify handoff | Docs (hook exists). Blocking: source evidence N9; runtime gate G1 (§11.1) |
 | `ctx.tool.transform` | register `freedom_prepare_session` | Docs |
 | `ctx.session.create({ parentID, agent, title })`, `move`, `get`, `remove` | prepare and clean up child | Docs |
 | `ctx.session.get` → `agent`, `parentID`, `location`, `time.busy`, `time.idle` | identity and idleness evidence | Client `SessionInfo` type. Meaning of `busy`/`idle` NOT_PROVEN → gate G3 |
@@ -155,7 +174,7 @@ from source; recheck on every host upgrade):
   `plugin/src/promise/adapter.ts` ("Only execute.before may reject a call"). Core fires the hook for direct
   calls, Code Mode nested calls, and durable calls (`core/src/tool.ts`). The event carries the required
   fields `agent` and `sessionID` and a `codemode` flag. A call resumed after suspension reuses its first
-  hook outcome. **Not exercised at runtime in the PoC.**
+  hook outcome. **Not exercised at runtime in the PoC.** Gate G1 later exercised it at runtime (§11.1).
 - N10. (Source only.) Continuing an existing child through `subagent` with a different `agent` switches
   the child's agent (`core/src/tool/plugin/subagent.ts`). Freedom does not rely on this and rejects an
   agent change at handoff (§8.4).
@@ -457,9 +476,14 @@ There are no options to allow the parent checkout, change rules, or disable the 
 
 | Gate | Proves | Evidence today |
 | --- | --- | --- |
-| G1 | A rejection from `execute.before` stops the tool from running for a guarded agent, and the call fails with `GUARD_BLOCKED`: (a) a direct call; (b) the `execute` (Code Mode) tool itself, plus a nested call when Code Mode is reachable with the default release flags (otherwise (b-nested) is recorded `NOT_APPLICABLE`, never enabled by Freedom); (c) a plugin tool that never calls `permission.assert` | Source (N9); runtime **NOT_PROVEN** |
-| G2 | After a config collision, `dispose()` of Freedom's registration leaves the other definition without Freedom's marker or rule prefix | **PASS** (isolated run on v2.5.1, 4 runs) |
+| G1 | A rejection from `execute.before` stops the tool from running for a guarded agent, and the call fails with `GUARD_BLOCKED`: (a) a direct call; (b) the `execute` (Code Mode) tool itself, plus a nested call when Code Mode is reachable with the default release flags (otherwise (b-nested) is recorded `NOT_APPLICABLE`, never enabled by Freedom); (c) a plugin tool that never calls `permission.assert` | **PASS** (isolated runtime run on v2.5.1, Task 7, all cases including (b-nested); re-run in the PR #3 limited correction) |
+| G2 | After a config collision, `dispose()` of Freedom's registration leaves the other definition without Freedom's marker or rule prefix | **PASS** (isolated run on v2.5.1, 4 runs; re-run in the PR #3 limited correction) |
 | G3 | The meaning of `SessionInfo.time.busy` / `time.idle` for a never-prompted child, a running child, and a finished child, so that `IDLE` can be decided (8.3) | **FAIL** (an accepted but not started prompt looks never-prompted; see the scope amendment) |
+
+History: when this spec was first written, G1 rested on source evidence only (N9) and its runtime result
+was `NOT_PROVEN`; Task 7 then ran it (PASS). The PR #3 limited correction re-ran G1 and G2 with a host
+binary extracted fresh from the SHA-256-checked tarball in each run (§12): both PASS. A test that
+confirms the G3 failure witness passing is not a G3 PASS.
 
 ### 11.2 STOP and HOLD on gate failure
 
@@ -507,17 +531,21 @@ held Session Preparation feature.
   `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def` applies to that **tarball**,
   checked before extraction, and matches the release asset digest. Linux x64 only. Other platforms are
   untested.
+- Host binary integrity (limited correction of PR #3, F-001): only the tarball is cached (per user,
+  `${TMPDIR:-/tmp}/freedom-host-cache-<uid>`, owner-only, no symlinks). Each run copies it into its own
+  run root, checks the SHA-256 of that private copy, and extracts a fresh binary from it. An extracted
+  binary is never reused. A cached tarball that fails the check is re-fetched, checked, and atomically
+  replaced. A malicious process running as the same OS user is out of scope.
 - Install (not performed in this phase): `opencode plugin add @yohi/freedom@<version>`, or a `plugins`
   entry with options. Pin exact versions until compatibility is established.
-- The license is still to be decided by the Owner before publication.
+- License: MIT (Owner decision, 2026-12-11; `LICENSE`, `package.json` `license`). The package is not
+  published (`private: true`); publication needs a separate Owner approval.
 
 ## 13. Known limits and unverified items
 
 | Item | Impact | Next-step effect | Evidence |
 | --- | --- | --- | --- |
-| Item | Impact | Next-step effect | Evidence |
-| --- | --- | --- | --- |
-| Guard blocking through `execute.before` | Blocker if false | Gate G1; on failure, HOLD per §11.2 | Source (N9); runtime NOT_PROVEN |
+| Guard blocking through `execute.before` | Blocker if false | Gate G1 PASS; re-run on every host upgrade; on failure, HOLD per §11.2 | Runtime G1 PASS (isolated v2.5.1); source N9 |
 | Disposal after a collision | High if false | Gate G2; on failure, HOLD the release (fail-closed interim) | G2 PASS; N4 observed |
 | Idleness signal (`time.busy` / `time.idle`) | High | Gate G3 FAIL; Session Preparation and handoff re-check on HOLD | Accepted-but-not-started prompt indistinguishable |
 | `VERIFIED` is definition integrity, not origin authentication; permission-only collisions are undetectable | Medium | Known limit; the ceiling still applies | Design (N4, N5) |
@@ -525,6 +553,8 @@ held Session Preparation feature.
 | No atomic check-then-remove or check-then-handoff | Low–medium | Re-read immediately before acting; residual over deletion | API surface (§5) |
 | Real-LLM usefulness, MCP paths, restart recovery | Medium | Outside MVP acceptance; record | Not exercised |
 | N1–N10 are host internals | Medium per upgrade | The integration suite is the upgrade gate | PoC (N1–N7), source (N8–N10) |
+| Plugin unload and setup-failure paths (host scope close order, a `dispose()` that rejects) | Low–medium | Fake-context unit tests only; host order read from source (§4) | Source (v2.5.1); not exercised at runtime |
+| Integration host binary integrity | Low | Fresh per-run extraction from a checked tarball copy (§12); same-user tampering out of scope | `fetch-host` integration tests |
 | v2.3.2 and v2.4.2 | n/a | Unsupported | Not tested |
 
 ## Evidence and observed facts
