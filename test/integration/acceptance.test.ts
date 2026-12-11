@@ -128,6 +128,9 @@ type Scenario = {
 const sh = (file: string, args: string[]): string =>
   execFileSync("/bin/sh", [file, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const runner = (...args: string[]) => sh(path.join(harness, "runner.sh"), args);
+/** fetch-host.sh refuses any tarball whose SHA-256 differs from this pin (spec 12). */
+const PINNED_TARBALL_SHA256 = "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def";
+const sha256 = (file: string): string => execFileSync("sha256sum", [file], { encoding: "utf8" }).split(" ")[0]!;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const freePort = (): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -163,11 +166,13 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   const dir = path.join(evidence, name);
   fs.mkdirSync(dir, { recursive: true });
   const log = (line: string) => fs.appendFileSync(path.join(dir, "harness.log"), `${new Date().toISOString()} ${line}\n`);
-  const host = sh(path.join(harness, "fetch-host.sh"), []);
   const root = runner("init");
   const entry = { root, stopped: false };
   roots.push(entry);
   log(`root ${root}`);
+  // A fresh binary extracted from the SHA-256-verified tarball into this run root (never a reused binary).
+  const host = sh(path.join(harness, "fetch-host.sh"), [path.join(root, "host")]);
+  log(`host ${host} sha256=${sha256(host)} tarball_sha256=${PINNED_TARBALL_SHA256}`);
   fs.writeFileSync(path.join(dir, "host-version.txt"), `${runner("exec", root, host, "--version")}\n`);
 
   // The real package, extracted from the packed tarball.

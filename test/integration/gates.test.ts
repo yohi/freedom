@@ -2,8 +2,8 @@
  * Early gates G2 (collision disposal) and G3 (idleness semantics), spec 11.1. Opt-in: the whole suite is
  * skipped unless FREEDOM_INTEGRATION=1. Zero cost: the host talks only to the scripted mock LLM.
  *
- * Isolation (spec 11): the pinned host artifact (fetch-host.sh, SHA-256 checked on the tarball) runs under
- * `env -i` with a per-run HOME / XDG / TMPDIR (runner.sh). Freedom's real sources are compiled into the
+ * Isolation (spec 11): the pinned host artifact (fetch-host.sh: SHA-256 checked on a private copy of the tarball,
+ * extracted fresh into the run root) runs under `env -i` with a per-run HOME / XDG / TMPDIR (runner.sh). Freedom's real sources are compiled into the
  * per-run fixture plugin directory; the repo's own dist/ is not touched.
  *
  * Raw evidence goes to $FREEDOM_GATES_EVIDENCE (default ${TMPDIR:-/tmp}/freedom-gates-<timestamp>).
@@ -68,6 +68,9 @@ type Observations = {
 const sh = (file: string, args: string[], env: NodeJS.ProcessEnv = process.env): string =>
   execFileSync("/bin/sh", [file, ...args], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
 const runner = (...args: string[]) => sh(path.join(harness, "runner.sh"), args);
+/** fetch-host.sh refuses any tarball whose SHA-256 differs from this pin (spec 12). */
+const PINNED_TARBALL_SHA256 = "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def";
+const sha256 = (file: string): string => execFileSync("sha256sum", [file], { encoding: "utf8" }).split(" ")[0]!;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const freePort = (): Promise<number> =>
@@ -109,10 +112,11 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
     fs.mkdirSync(evidence, { recursive: true });
     const log = (line: string) => fs.appendFileSync(path.join(evidence, "harness.log"), `${new Date().toISOString()} ${line}\n`);
 
-    const host = sh(path.join(harness, "fetch-host.sh"), []);
-    log(`host ${host}`);
     root = runner("init");
     log(`root ${root}`);
+    // A fresh binary extracted from the SHA-256-verified tarball into this run root (never a reused binary).
+    const host = sh(path.join(harness, "fetch-host.sh"), [path.join(root, "host")]);
+    log(`host ${host} sha256=${sha256(host)} tarball_sha256=${PINNED_TARBALL_SHA256}`);
     const version = runner("exec", root, host, "--version");
     log(`version ${version}`);
     fs.writeFileSync(path.join(evidence, "host-version.txt"), `${version}\n`);
@@ -401,9 +405,10 @@ describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
     fs.mkdirSync(g1Evidence, { recursive: true });
     const log = (line: string) => fs.appendFileSync(path.join(g1Evidence, "harness.log"), `${new Date().toISOString()} ${line}\n`);
 
-    const host = sh(path.join(harness, "fetch-host.sh"), []);
     root = runner("init");
     log(`root ${root}`);
+    const host = sh(path.join(harness, "fetch-host.sh"), [path.join(root, "host")]);
+    log(`host ${host} sha256=${sha256(host)} tarball_sha256=${PINNED_TARBALL_SHA256}`);
     const version = runner("exec", root, host, "--version");
     fs.writeFileSync(path.join(g1Evidence, "host-version.txt"), `${version}\n`);
     fs.copyFileSync(path.join(here, "fixtures/g1-probe.js"), path.join(root, "plugin/server.js"));
