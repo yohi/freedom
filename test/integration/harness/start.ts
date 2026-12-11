@@ -75,6 +75,7 @@ export async function startHost(o: StartOptions): Promise<{ serverPort: number; 
   const mockPid = path.join(o.root, "mock.pid");
   let last = "";
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    last = "";
     const serverPort = await freePort();
     let mockPort = await freePort();
     while (mockPort === serverPort) mockPort = await freePort();
