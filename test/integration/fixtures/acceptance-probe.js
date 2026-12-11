@@ -207,6 +207,12 @@ export default Plugin.define({
         )
         record.sessionID = child.id
         record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([c.step])}` }))
+        if (!record.prompt.ok) {
+          // Nothing was admitted: waiting would only burn the full timeout. Record it and move on.
+          obs.errors.push({ phase: c.id, ...record.prompt.error })
+          write()
+          return
+        }
         record.wait = await waitFinished(child.id)
         record.session = await rawCall(() => ctx.session.get({ sessionID: child.id }))
         record.context = await rawCall(() => ctx.session.context({ sessionID: child.id }))
@@ -214,7 +220,8 @@ export default Plugin.define({
           // A native subagent child runs in the background: give it time to finish, then record it.
           let children = await rawCall(() => ctx.session.list({ parentID: child.id }))
           const kids = children.ok ? (children.value?.data ?? []) : []
-          for (const kid of kids) await waitFinished(kid.id, 100)
+          const kidWaits = {}
+          for (const kid of kids) kidWaits[kid.id] = await waitFinished(kid.id, 100)
           children = await rawCall(() => ctx.session.list({ parentID: child.id }))
           record.children = children.ok
             ? await Promise.all(
@@ -222,6 +229,7 @@ export default Plugin.define({
                   id: kid.id,
                   agent: kid.agent,
                   parentID: kid.parentID,
+                  wait: kidWaits[kid.id] ?? { finished: false },
                   context: await rawCall(() => ctx.session.context({ sessionID: kid.id })),
                 })),
               )
@@ -354,7 +362,12 @@ export default Plugin.define({
       }
       obs.done = true
       obs.finishedAt = now()
-      write()
+      try {
+        write()
+      } catch (e) {
+        // The harness only sees the host log when the observations file cannot be written.
+        console.error(`[acceptance-probe] cannot write ${outFile}: ${errorView(e).message}`)
+      }
     })()
   },
 })

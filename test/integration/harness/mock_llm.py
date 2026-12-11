@@ -41,10 +41,17 @@ def decide(body):
     for i in range(len(msgs) - 1, -1, -1):
         m = msgs[i]
         if m.get("role") == "user":
-            mm = re.search(r"PLAN:\s*(\[.*\])", text_of(m.get("content")), re.S)
+            text = text_of(m.get("content"))
+            mm = re.search(r"PLAN:\s*(?=\[)", text)
             if mm:
-                plan_idx, plan = i, json.loads(mm.group(1))
-                break
+                # Only the first JSON value after "PLAN:" is the plan; anything after it is not parsed.
+                try:
+                    value, _ = json.JSONDecoder().raw_decode(text, mm.end())
+                except ValueError:
+                    continue
+                if isinstance(value, list):
+                    plan_idx, plan = i, value
+                    break
     last = msgs[-1] if msgs else {}
     last_text = text_of(last.get("content"))
     if last.get("role") == "user" and "<background-result" in last_text:

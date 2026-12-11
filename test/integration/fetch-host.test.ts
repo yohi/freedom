@@ -26,7 +26,15 @@ const PINNED = "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
 type Mode = "fail" | "real" | "fake";
 type Result = { status: number | null; stdout: string; stderr: string };
 
-const sha256 = (file: string): string => execFileSync("sha256sum", [file], { encoding: "utf8" }).split(" ")[0]!;
+/** Hashes the file through stdin, so the result never depends on how `sha256sum` prints the file name. */
+const sha256 = (file: string): string => {
+  const fd = fs.openSync(file, "r");
+  try {
+    return execFileSync("sha256sum", [], { encoding: "utf8", stdio: [fd, "pipe", "pipe"] }).split(" ")[0]!;
+  } finally {
+    fs.closeSync(fd);
+  }
+};
 const runner = (...args: string[]): string =>
   execFileSync("/bin/sh", [path.join(harness, "runner.sh"), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -39,17 +47,17 @@ describe.skipIf(!ENABLED)("fetch-host trust boundary (FREEDOM_INTEGRATION=1)", (
   let expectedBinary = "";
   let n = 0;
 
-  const env = (cache: string, mode: Mode): NodeJS.ProcessEnv => ({
+  const env = (cache: string, mode: Mode, home?: string): NodeJS.ProcessEnv => ({
     PATH: `${stubDir}:/usr/bin:/bin`,
-    HOME: process.env.HOME ?? "",
+    HOME: home ?? process.env.HOME ?? "",
     FREEDOM_HOST_CACHE: cache,
     STUB_MODE: mode,
     STUB_REAL: realTarball,
     STUB_FAKE: fakeTarball,
     STUB_LOG: path.join(scratch, "curl.log"),
   });
-  const fetchSync = (cache: string, dest: string, mode: Mode): Result => {
-    const r = spawnSync("/bin/sh", [script, dest], { encoding: "utf8", env: env(cache, mode) });
+  const fetchSync = (cache: string, dest: string, mode: Mode, home?: string): Result => {
+    const r = spawnSync("/bin/sh", [script, dest], { encoding: "utf8", env: env(cache, mode, home) });
     return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr };
   };
   const fetchAsync = (cache: string, dest: string, mode: Mode): Promise<Result> =>
@@ -287,10 +295,35 @@ describe.skipIf(!ENABLED)("fetch-host trust boundary (FREEDOM_INTEGRATION=1)", (
       expectNothingExtracted(fetchSync(cache, dest, "real"), dest);
     });
 
-    it("relative cache path, cache under $HOME, missing or relative DEST", () => {
+    it("a valid cache under $HOME is refused (also through `..` and a trailing slash); the same cache outside it is used", () => {
+      n++;
+      const home = path.join(scratch, `home-${n}`);
+      const inside = path.join(home, "cache");
+      fs.mkdirSync(path.join(inside, VERSION), { recursive: true, mode: 0o700 });
+      fs.copyFileSync(realTarball, path.join(inside, VERSION, ASSET));
+      // A real, valid, genuine cache: the only reason to refuse it is that it lies under HOME.
+      const spellings = [inside, `${inside}/`, `${home}/../${path.basename(home)}/cache`, `${home}//cache`];
+      spellings.forEach((cache, i) => {
+        const dest = path.join(scratch, `dest-home-${n}-${i}`);
+        const r = fetchSync(cache, dest, "fail", home);
+        expectNothingExtracted(r, dest);
+        expect(r.stderr, cache).toContain("refusing a cache under $HOME");
+      });
+      // The same content outside that HOME is accepted.
+      const outside = fresh("real");
+      const ok = fetchSync(outside.cache, outside.dest, "fail", home);
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(sha256(ok.stdout)).toBe(expectedBinary);
+      // A cache whose path merely starts with HOME's characters (`<scratch>/cache` vs `<scratch>/cache-N`) is not
+      // under HOME: the comparison is on path components.
+      const sibling = fresh("real");
+      const sib = fetchSync(sibling.cache, sibling.dest, "fail", path.join(scratch, "cache"));
+      expect(sib.status, sib.stderr).toBe(0);
+    });
+
+    it("relative cache path, missing or relative DEST", () => {
       const { dest } = fresh();
       expectNothingExtracted(fetchSync("relative/cache", dest, "real"), dest);
-      expectNothingExtracted(fetchSync(path.join(process.env.HOME ?? "/nonexistent-home", "freedom-cache"), dest, "real"), dest);
       const { cache } = fresh("real");
       const noDest = spawnSync("/bin/sh", [script], { encoding: "utf8", env: env(cache, "fail") });
       expect(noDest.status).not.toBe(0);

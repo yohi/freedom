@@ -11,10 +11,10 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startHost } from "./harness/start.js";
 import { AGENT_SPECS, markerFor } from "../../src/agents/catalog.js";
 import { hasFreedomTrace, type AgentView } from "../../src/agents/integrity.js";
 import { rulesFor, type Rule } from "../../src/guard/matrix.js";
@@ -25,7 +25,10 @@ const repo = path.resolve(here, "../..");
 const harness = path.join(here, "harness");
 const tmpBase = process.env.TMPDIR || "/tmp";
 const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-const evidence = process.env.FREEDOM_GATES_EVIDENCE || path.join(tmpBase, `freedom-gates-${stamp}`);
+/** An explicit evidence directory is used as given; otherwise a unique one is created (called from `beforeAll` only). */
+const evidenceDir = (envName: string, prefix: string): string =>
+  process.env[envName] || fs.mkdtempSync(path.join(tmpBase, `${prefix}-${stamp}-`));
+let evidence = "";
 
 const USER_MEYRIN = {
   description: "USER-DEFINED meyrin (gate G2 fixture)",
@@ -73,17 +76,6 @@ const PINNED_TARBALL_SHA256 = "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b
 const sha256 = (file: string): string => execFileSync("sha256sum", [file], { encoding: "utf8" }).split(" ")[0]!;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-
 const view = (raw: Raw | undefined): AgentView | undefined => {
   if (!raw?.ok) return undefined;
   const d = raw.value.data;
@@ -109,6 +101,7 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
   let obs: Observations;
 
   beforeAll(async () => {
+    evidence = evidenceDir("FREEDOM_GATES_EVIDENCE", "freedom-gates");
     fs.mkdirSync(evidence, { recursive: true });
     const log = (line: string) => fs.appendFileSync(path.join(evidence, "harness.log"), `${new Date().toISOString()} ${line}\n`);
 
@@ -126,12 +119,8 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
     execFileSync(path.join(repo, "node_modules/.bin/tsc"), ["-p", path.join(repo, "tsconfig.build.json"), "--outDir", path.join(pluginDir, "freedom"), "--declaration", "false"], { cwd: repo, stdio: "pipe" });
     fs.copyFileSync(path.join(here, "fixtures/gates-plugin/server.js"), path.join(pluginDir, "server.js"));
 
-    const serverPort = await freePort();
-    const mockPort = await freePort();
-    expect([18450, 18451]).not.toContain(serverPort);
-    expect([18450, 18451]).not.toContain(mockPort);
     const outFile = path.join(root, "observations.json");
-    const config = {
+    const makeConfig = (mockPort: number) => ({
       $schema: "https://opencode.ai/config.json",
       model: "mock/scripted",
       providers: {
@@ -151,29 +140,26 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
           options: { outFile, userAgentID: "freedom/meyrin", probeAgentID: "freedom/does-not-exist", childAgent: "freedom/kira", runSleepSeconds: 6 },
         },
       ],
-    };
+    });
     const configFile = path.join(root, "xdg/config/opencode/opencode.jsonc");
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
-    fs.copyFileSync(configFile, path.join(evidence, "opencode.jsonc"));
     const password = randomBytes(24).toString("hex");
     fs.writeFileSync(path.join(root, "server.password"), password, { mode: 0o600 });
+    // Rewritten on every start attempt: the mock's port is part of the config (a lost port race restarts on new ports).
+    const writeConfig = ({ mockPort }: { mockPort: number }) => {
+      fs.writeFileSync(configFile, JSON.stringify(makeConfig(mockPort), null, 2));
+      fs.copyFileSync(configFile, path.join(evidence, "opencode.jsonc"));
+    };
 
-    const python = process.env.FREEDOM_PYTHON || "/usr/bin/python3";
-    runner("start-mock", root, python, String(mockPort));
-    runner("start-server", root, host, String(serverPort));
+    const { serverPort, mockPort } = await startHost({ root, host, python: process.env.FREEDOM_PYTHON || "/usr/bin/python3", writeConfig, listenPolls: 150, log });
+    expect([18450, 18451]).not.toContain(serverPort);
+    expect([18450, 18451]).not.toContain(mockPort);
     log(`ports server=${serverPort} mock=${mockPort}`);
-
     const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
-    let listening = false;
-    for (let i = 0; i < 150 && !listening; i++) {
-      await sleep(200);
-      listening = fs.existsSync(path.join(root, "server.log")) && fs.readFileSync(path.join(root, "server.log"), "utf8").includes("server listening");
-    }
-    if (!listening) throw new Error("host server did not start; see server.log");
     // The first request instantiates the location, which loads the fixture plugin.
     const res = await fetch(`http://127.0.0.1:${serverPort}/api/agent`, { headers: { authorization: auth } });
     log(`GET /api/agent -> ${res.status}`);
     fs.writeFileSync(path.join(evidence, "api-agent.json"), await res.text());
+    if (!res.ok) throw new Error(`GET /api/agent returned HTTP ${res.status}; see api-agent.json and server.log`);
 
     for (let i = 0; i < 600; i++) {
       await sleep(250);
@@ -230,6 +216,15 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
     });
 
     it("post-dispose agent.get has no Freedom marker line and no Freedom rule prefix", () => {
+      // The final reads must be valid definitions first: a failed read or a missing `permissions` list (which
+      // `view()` turns into `[]`) must never pass as "no Freedom rules".
+      const rawAfter = obs.g2.rawAfter["freedom/meyrin"];
+      expect(rawAfter?.ok).toBe(true);
+      expect(Array.isArray(rawAfter?.ok ? rawAfter.value.data?.permissions : undefined)).toBe(true);
+      const portAfter = obs.g2.portAfter["freedom/meyrin"] as { ok?: boolean; agent?: { id?: string; permissions?: unknown } } | undefined;
+      expect(portAfter?.ok).toBe(true);
+      expect(portAfter?.agent?.id).toBe("freedom/meyrin");
+      expect(Array.isArray(portAfter?.agent?.permissions)).toBe(true);
       const after = view(obs.g2.rawAfter["freedom/meyrin"]);
       expect(after).toBeDefined();
       expect(after!.description).toBe(USER_MEYRIN.description);
@@ -311,9 +306,10 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
         }));
       const run = rows(obs.g3.runChild);
       // Samples taken after the prompt was admitted that are indistinguishable from a never-prompted child by
-      // time AND context (no busy/idle, no user/assistant message).
+      // time AND context (no busy/idle, no user/assistant message). "After admission" is decided by the fixture's
+      // sample label, not by a timestamp: samples in the same millisecond as the prompt's return stay in.
       const indistinguishable = run.filter(
-        (r) => r.at >= obs.g3.promptReturnedAt && r.timeRule === "not-busy" && r.conversation === false,
+        (r) => r.label !== "run/before-prompt" && r.timeRule === "not-busy" && r.conversation === false,
       );
       const summary = {
         ids: obs.g3.ids,
@@ -393,7 +389,7 @@ type G1Observations = {
   cases: G1Case[];
 };
 
-const g1Evidence = process.env.FREEDOM_G1_EVIDENCE || path.join(tmpBase, `freedom-g1-${stamp}`);
+let g1Evidence = "";
 const BLOCK_TEXT = "FREEDOM_GUARD_BLOCKED: ";
 
 describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
@@ -402,6 +398,7 @@ describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
   let obs: G1Observations;
 
   beforeAll(async () => {
+    g1Evidence = evidenceDir("FREEDOM_G1_EVIDENCE", "freedom-g1");
     fs.mkdirSync(g1Evidence, { recursive: true });
     const log = (line: string) => fs.appendFileSync(path.join(g1Evidence, "harness.log"), `${new Date().toISOString()} ${line}\n`);
 
@@ -415,12 +412,8 @@ describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
     markerDir = path.join(root, "markers");
     fs.mkdirSync(markerDir);
 
-    const serverPort = await freePort();
-    const mockPort = await freePort();
-    expect([18450, 18451]).not.toContain(serverPort);
-    expect([18450, 18451]).not.toContain(mockPort);
     const outFile = path.join(root, "g1-observations.json");
-    const config = {
+    const makeConfig = (mockPort: number) => ({
       $schema: "https://opencode.ai/config.json",
       model: "mock/scripted",
       providers: {
@@ -441,27 +434,25 @@ describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
         { action: "g1_probe_witness", resource: "*", effect: "allow" },
       ],
       plugins: [{ package: path.join(root, "plugin"), options: { outFile, markerDir } }],
-    };
+    });
     const configFile = path.join(root, "xdg/config/opencode/opencode.jsonc");
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
-    fs.copyFileSync(configFile, path.join(g1Evidence, "opencode.jsonc"));
     const password = randomBytes(24).toString("hex");
     fs.writeFileSync(path.join(root, "server.password"), password, { mode: 0o600 });
+    // Rewritten on every start attempt: the mock's port is part of the config (a lost port race restarts on new ports).
+    const writeConfig = ({ mockPort }: { mockPort: number }) => {
+      fs.writeFileSync(configFile, JSON.stringify(makeConfig(mockPort), null, 2));
+      fs.copyFileSync(configFile, path.join(g1Evidence, "opencode.jsonc"));
+    };
 
-    runner("start-mock", root, process.env.FREEDOM_PYTHON || "/usr/bin/python3", String(mockPort));
-    runner("start-server", root, host, String(serverPort));
+    const { serverPort, mockPort } = await startHost({ root, host, python: process.env.FREEDOM_PYTHON || "/usr/bin/python3", writeConfig, listenPolls: 150, log });
+    expect([18450, 18451]).not.toContain(serverPort);
+    expect([18450, 18451]).not.toContain(mockPort);
     log(`ports server=${serverPort} mock=${mockPort}`);
-
     const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
-    let listening = false;
-    for (let i = 0; i < 150 && !listening; i++) {
-      await sleep(200);
-      listening = fs.existsSync(path.join(root, "server.log")) && fs.readFileSync(path.join(root, "server.log"), "utf8").includes("server listening");
-    }
-    if (!listening) throw new Error("host server did not start; see server.log");
     const res = await fetch(`http://127.0.0.1:${serverPort}/api/agent`, { headers: { authorization: auth } });
     log(`GET /api/agent -> ${res.status}`);
     fs.writeFileSync(path.join(g1Evidence, "api-agent.json"), await res.text());
+    if (!res.ok) throw new Error(`GET /api/agent returned HTTP ${res.status}; see api-agent.json and server.log`);
 
     for (let i = 0; i < 1200; i++) {
       await sleep(250);

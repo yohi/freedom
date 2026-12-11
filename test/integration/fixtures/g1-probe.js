@@ -157,8 +157,15 @@ export default Plugin.define({
         record.sessionID = child.id
         record.promptAt = now()
         record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([c.step])}` }))
+        if (!record.prompt.ok) {
+          // Nothing was admitted: waiting would only burn the full timeout. Record it and move on.
+          obs.errors.push({ phase: c.id, ...record.prompt.error })
+          write()
+          return
+        }
         record.wait = await waitFinished(child.id)
-        record.finishedAt = now()
+        if (record.wait.finished) record.finishedAt = now()
+        else record.timedOutAt = now()
         record.session = await rawCall(() => ctx.session.get({ sessionID: child.id }))
         record.context = await rawCall(() => ctx.session.context({ sessionID: child.id }))
       } catch (e) {
@@ -228,7 +235,12 @@ export default Plugin.define({
       }
       obs.done = true
       obs.finishedAt = now()
-      write()
+      try {
+        write()
+      } catch (e) {
+        // The harness only sees the host log when the observations file cannot be written.
+        console.error(`[g1-probe] cannot write ${outFile}: ${errorView(e).message}`)
+      }
     })()
   },
 })

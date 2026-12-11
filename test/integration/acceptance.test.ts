@@ -19,10 +19,10 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startHost } from "./harness/start.js";
 
 const ENABLED = process.env.FREEDOM_INTEGRATION === "1";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,7 +30,8 @@ const repo = path.resolve(here, "../..");
 const harness = path.join(here, "harness");
 const tmpBase = process.env.TMPDIR || "/tmp";
 const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-const evidence = process.env.FREEDOM_ACCEPTANCE_EVIDENCE || path.join(tmpBase, `freedom-acceptance-${stamp}`);
+/** Set in `beforeAll`: a unique directory per run unless FREEDOM_ACCEPTANCE_EVIDENCE names one (no side effect while skipped). */
+let evidence = "";
 
 const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin"] as const;
 const READ_ONLY = ["andrew", "meyrin"] as const;
@@ -77,7 +78,7 @@ type Case = {
   wait?: { finished: boolean };
   session?: Call;
   context?: Call;
-  children?: Array<{ id: string; agent?: string; parentID?: string; context?: Call }> | Call;
+  children?: Array<{ id: string; agent?: string; parentID?: string; wait?: { finished: boolean }; context?: Call }> | Call;
   error?: unknown;
 };
 type Obs = {
@@ -132,17 +133,6 @@ const runner = (...args: string[]) => sh(path.join(harness, "runner.sh"), args);
 const PINNED_TARBALL_SHA256 = "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def";
 const sha256 = (file: string): string => execFileSync("sha256sum", [file], { encoding: "utf8" }).split(" ")[0]!;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const freePort = (): Promise<number> =>
-  new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-
 const roots: Array<{ root: string; stopped: boolean }> = [];
 const S: Record<string, Scenario> = {};
 let packageEntries: string[] = [];
@@ -191,60 +181,63 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   fs.writeFileSync(path.join(repoDir, "secret.txt"), `${SECRET}\n`);
   fs.writeFileSync(path.join(repoDir, "public.txt"), `${PUBLIC}\n`);
 
-  const serverPort = await freePort();
-  const mockPort = await freePort();
-  expect([18450, 18451]).not.toContain(serverPort);
-  expect([18450, 18451]).not.toContain(mockPort);
   const outFile = path.join(root, "observations.json");
   const passwordFile = path.join(root, "server.password");
-  const fixtureOptions = {
-    outFile,
-    markerDir,
-    repoDir,
-    pkgDir,
-    scenario: name === "unknown-option" ? "unknown-option" : name,
-    apiBase: `http://127.0.0.1:${serverPort}`,
-    passwordFile,
-  };
   const resolvedOptions = typeof freedomOptions?.allowedDirectories === "string" ? { allowedDirectories: [allowedDir] } : freedomOptions;
-  const config = {
-    $schema: "https://opencode.ai/config.json",
-    model: "mock/scripted",
-    providers: {
-      mock: {
-        name: "Mock (scripted, no inference)",
-        env: ["MOCK_API_KEY"],
-        package: "@opencode/ai/providers/openai-compatible",
-        settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
-        models: { scripted: { name: "Scripted" } },
-      },
-    },
-    permissions: GLOBAL_RULES,
-    ...(agents ? { agents } : {}),
-    plugins: [resolvedOptions === undefined ? { package: pkgDir } : { package: pkgDir, options: resolvedOptions }, { package: fixtureDir, options: fixtureOptions }],
-  };
   const configFile = path.join(root, "xdg/config/opencode/opencode.jsonc");
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
-  fs.copyFileSync(configFile, path.join(dir, "opencode.jsonc"));
   const password = randomBytes(24).toString("hex");
   fs.writeFileSync(passwordFile, password, { mode: 0o600 });
+  // Rewritten on every start attempt: the ports are part of the config (a lost port race restarts on new ports).
+  let config!: Scenario["config"];
+  const writeConfig = ({ serverPort, mockPort }: { serverPort: number; mockPort: number }) => {
+    const fixtureOptions = {
+      outFile,
+      markerDir,
+      repoDir,
+      pkgDir,
+      scenario: name === "unknown-option" ? "unknown-option" : name,
+      apiBase: `http://127.0.0.1:${serverPort}`,
+      passwordFile,
+    };
+    config = {
+      $schema: "https://opencode.ai/config.json",
+      model: "mock/scripted",
+      providers: {
+        mock: {
+          name: "Mock (scripted, no inference)",
+          env: ["MOCK_API_KEY"],
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
+          models: { scripted: { name: "Scripted" } },
+        },
+      },
+      permissions: GLOBAL_RULES,
+      ...(agents ? { agents } : {}),
+      plugins: [resolvedOptions === undefined ? { package: pkgDir } : { package: pkgDir, options: resolvedOptions }, { package: fixtureDir, options: fixtureOptions }],
+    } as Scenario["config"];
+    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    fs.copyFileSync(configFile, path.join(dir, "opencode.jsonc"));
+  };
 
-  runner("start-mock", root, process.env.FREEDOM_PYTHON || "/usr/bin/python3", String(mockPort));
-  runner("start-server", root, host, String(serverPort));
+  let started: { serverPort: number; mockPort: number };
+  try {
+    started = await startHost({ root, host, python: process.env.FREEDOM_PYTHON || "/usr/bin/python3", writeConfig, log });
+  } catch (e) {
+    for (const f of fs.readdirSync(root).filter((x) => /^(server|mock)\.log/.test(x))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
+    throw new Error(`${name}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const { serverPort, mockPort } = started;
+  expect([18450, 18451]).not.toContain(serverPort);
+  expect([18450, 18451]).not.toContain(mockPort);
   log(`ports server=${serverPort} mock=${mockPort}`);
   const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
-  let listening = false;
-  for (let i = 0; i < 300 && !listening; i++) {
-    await sleep(200);
-    listening = fs.existsSync(path.join(root, "server.log")) && fs.readFileSync(path.join(root, "server.log"), "utf8").includes("server listening");
-  }
-  if (!listening) {
-    for (const f of ["server.log", "mock.log"]) if (fs.existsSync(path.join(root, f))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
-    throw new Error(`${name}: host server did not start; see server.log`);
-  }
   const first = await fetch(`http://127.0.0.1:${serverPort}/api/agent`, { headers: { authorization: auth } });
   log(`GET /api/agent (load) -> ${first.status}`);
   await first.text();
+  if (!first.ok) {
+    for (const f of ["server.log", "mock.log"]) if (fs.existsSync(path.join(root, f))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
+    throw new Error(`${name}: GET /api/agent returned HTTP ${first.status}; see server.log`);
+  }
 
   let obs: Obs | undefined;
   for (let i = 0; i < 1600 && !obs; i++) {
@@ -301,7 +294,7 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
     dir,
     pkgDir,
     fixtureDir,
-    config: config as Scenario["config"],
+    config,
     obs,
     apiAgents,
     markers,
@@ -350,7 +343,11 @@ const expectNotGuardBlocked = (c: Case) => {
   expect(ctxText(c), `${c.id}: no Freedom block`).not.toContain("FREEDOM_GUARD_BLOCKED");
 };
 const topLevel = (c: Case) => c.session?.ok === true && (c.session.value as { parentID?: string }).parentID === undefined;
-const children = (c: Case) => (Array.isArray(c.children) ? c.children : []);
+/** The child sessions of a native `subagent` case. A failed or missing listing is an error, never "no children". */
+const children = (c: Case) => {
+  if (!Array.isArray(c.children)) throw new Error(`${c.id}: child session listing was not read: ${JSON.stringify(c.children ?? null)}`);
+  return c.children;
+};
 const summary = (s: Scenario, file: string, value: unknown) => fs.writeFileSync(path.join(s.dir, file), JSON.stringify(value, null, 2));
 const caseSummary = (c: Case) => {
   const parts = toolParts(c).map((p) => ({ name: p.name, executed: p.executed, status: p.state?.status, error: p.state?.error?.message, content: JSON.stringify(p.state?.content ?? null).slice(0, 300) }));
@@ -359,6 +356,7 @@ const caseSummary = (c: Case) => {
 
 describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)", () => {
   beforeAll(async () => {
+    evidence = process.env.FREEDOM_ACCEPTANCE_EVIDENCE || fs.mkdtempSync(path.join(tmpBase, `freedom-acceptance-${stamp}-`));
     fs.mkdirSync(evidence, { recursive: true });
     buildAndPack();
     const pkgRoot = path.join(evidence, "pkg-view");
@@ -476,6 +474,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     expectNotGuardBlocked(control("subagent"));
     expect(topLevel(control("subagent"))).toBe(true);
     expect(children(control("subagent")).map((k) => k.agent)).toEqual(["acc/child"]);
+    expect(children(control("subagent")).map((k) => k.wait?.finished)).toEqual([true]); // the child itself finished
     expect(s.mockTexts).toContain("CHILD_RAN_control");
     expectNotGuardBlocked(control("probe-direct"));
     expect(s.markers).toContain("control-probe-direct");
@@ -613,6 +612,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(partOf(sub).state?.status).toBe("completed");
       const kids = children(sub);
       expect(kids.map((k) => [k.agent, k.parentID])).toEqual([["acc/child", sub.sessionID]]);
+      expect(kids.map((k) => k.wait?.finished)).toEqual([true]);
       expect(JSON.stringify(kids[0]!.context)).toContain("CHILD_RAN_control");
       expect(s.mockTexts).toContain("CHILD_RAN_control");
     }

@@ -11,7 +11,8 @@
 #   runner.sh exec ROOT CMD [ARG...]        -> runs CMD isolated, cwd ROOT/repo (use for `--version` too)
 #   runner.sh start-mock ROOT PYTHON PORT [DELAY]
 #   runner.sh start-server ROOT BIN PORT    -> password read from ROOT/server.password
-#   runner.sh stop ROOT                     -> stops this run's processes by pid
+#   runner.sh stop ROOT                     -> stops this run's processes by pid; fails (keeping the pidfiles) when
+#                                              one of them is still alive afterwards
 set -eu
 
 die() { echo "runner: $*" >&2; exit 2; }
@@ -47,11 +48,26 @@ owned() {
   { tr '\0' '\n' < "/proc/$2/environ"; } 2>/dev/null | grep -qxF "HOME=$1/home"
 }
 
+# Waits (up to 5 s) until owned() holds for a pid just started in the background. Between fork and exec the child
+# still has the caller's environment, and `stop` would not recognise it. Fails when the process is gone or never
+# became ours.
+await_owned() {
+  i=0
+  while [ $i -lt 50 ]; do
+    owned "$1" "$2" && return 0
+    kill -0 "$2" 2>/dev/null || return 1
+    sleep 0.1
+    i=$((i + 1))
+  done
+  owned "$1" "$2"
+}
+
+# Succeeds when the process is gone (or was never ours); fails, printing nothing to stdout, when it survived KILL.
 stop_pid() {
   root=$1
   pid=$2
   owned "$root" "$pid" || return 0
-  kill -TERM "$pid" 2>/dev/null || return 0
+  kill -TERM "$pid" 2>/dev/null || true
   i=0
   while [ $i -lt 50 ] && owned "$root" "$pid"; do
     sleep 0.1
@@ -59,6 +75,15 @@ stop_pid() {
   done
   if owned "$root" "$pid"; then
     kill -KILL "$pid" 2>/dev/null || true
+    i=0
+    while [ $i -lt 50 ] && owned "$root" "$pid"; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+  fi
+  if owned "$root" "$pid"; then
+    echo "runner: pid $pid is still running after KILL" >&2
+    return 1
   fi
   echo "stopped pid $pid"
 }
@@ -109,7 +134,9 @@ case "$cmd" in
       isolated_env "$root" "$python" -I "$here/mock_llm.py" --port "$port" --log-dir "$root/mock-requests" \
         --delay "$delay"
     ) < /dev/null > "$root/mock.log" 2>&1 &
-    echo $! > "$root/mock.pid"
+    pid=$!
+    echo "$pid" > "$root/mock.pid"
+    await_owned "$root" "$pid" || die "mock LLM (pid $pid) did not start; see $root/mock.log"
     ;;
 
   start-server)
@@ -125,17 +152,24 @@ case "$cmd" in
       isolated_env "$root" OPENCODE_PASSWORD="$password" \
         "$bin" serve --hostname 127.0.0.1 --port "$port" --print-logs --log-level info
     ) < /dev/null > "$root/server.log" 2>&1 &
-    echo $! > "$root/server.pid"
+    pid=$!
+    echo "$pid" > "$root/server.pid"
+    await_owned "$root" "$pid" || die "host server (pid $pid) did not start; see $root/server.log"
     ;;
 
   stop)
     root=${1:-}
     check_root "$root"
+    failed=0
     for name in server mock; do
       f="$root/$name.pid"
       if [ -f "$f" ]; then
-        stop_pid "$root" "$(cat "$f")"
-        rm -f "$f"
+        # The pidfile is the only handle on a survivor: remove it only once the process is confirmed gone.
+        if stop_pid "$root" "$(cat "$f")"; then
+          rm -f "$f"
+        else
+          failed=1
+        fi
       fi
     done
     # Helpers the host spawned for this run (e.g. a pty daemon) carry the same isolated HOME. Stop them by pid.
@@ -143,9 +177,10 @@ case "$cmd" in
       pid=${d#/proc/}
       [ "$pid" = "$$" ] && continue
       if owned "$root" "$pid"; then
-        stop_pid "$root" "$pid"
+        stop_pid "$root" "$pid" || failed=1
       fi
     done
+    [ "$failed" -eq 0 ] || die "could not stop every process of $root"
     ;;
 
   *)
