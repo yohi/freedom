@@ -538,8 +538,9 @@ held Session Preparation feature.
   replaced. A malicious process running as the same OS user is out of scope.
 - Install (not performed in this phase): `opencode plugin add @yohi/freedom@<version>`, or a `plugins`
   entry with options. Pin exact versions until compatibility is established.
-- License: MIT (Owner decision, 2026-12-11; `LICENSE`, `package.json` `license`). The package is not
-  published (`private: true`); publication needs a separate Owner approval.
+- License: MIT (Owner decision, 2026-12-11; `LICENSE`, `package.json` `license`). The initial MVP
+  was private before the release decision. Owner-approved 0.1.0 publication targets GitHub Packages
+  only, after the release workflow's same-run CI succeeds. Actual publication is verified separately.
 
 ## 13. Known limits and unverified items
 

@@ -1,0 +1,101 @@
+name: CI and release
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: freedom-ci-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    uses: yohi/.github/.github/workflows/common-ci-bun.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      bun_version: "1.4.5"
+      commands: bash scripts/verify-release-package.sh
+      artifact_name: freedom-package
+      artifact_path: release-artifacts/freedom.tgz
+
+  bootstrap:
+    needs: build
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      created: ${{ steps.first.outputs.created }}
+      existing: ${{ steps.first.outputs.existing }}
+      tag: ${{ steps.first.outputs.tag }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bootstrap the first release after successful CI
+        id: first
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$(git tag --list 'v*')" ]]; then
+            echo 'existing=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The first release is explicitly fixed; never invent a comparison tag.
+          node -e 'const p=require("./package.json"),m=require("./.release-please-manifest.json"); if(p.name!=="@yohi/freedom"||p.version!=="0.1.0"||m["."]!==p.version||p.private!==false||p.publishConfig.registry!=="https://npm.pkg.github.com")process.exit(1)'
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/master" --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" --jq length)" == 0 ]]
+          gh release create v0.1.0 --target "$GITHUB_SHA" --title "Freedom v0.1.0" --notes-file CHANGELOG.md
+          echo 'created=true' >> "$GITHUB_OUTPUT"
+          echo 'tag=v0.1.0' >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: [build, bootstrap]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && needs.build.result == 'success' &&
+      needs.bootstrap.result == 'success' && needs.bootstrap.outputs.existing == 'true')) }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    uses: yohi/.github/.github/workflows/common-release-please.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      label_driven: true
+
+  publish:
+    needs: [build, bootstrap, release]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' && needs.build.result == 'success' &&
+      (needs.bootstrap.outputs.created == 'true' || needs.release.outputs.release_created == 'true') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: yohi/.github/.github/workflows/common-publish-npm.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      tag: ${{ needs.bootstrap.outputs.tag || needs.release.outputs.tag_name }}
+      artifact_name: freedom-package
+      asset_file: freedom.tgz
+
+  assets:
+    needs: [build, bootstrap, release]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' && needs.build.result == 'success' &&
+      (needs.bootstrap.outputs.created == 'true' || needs.release.outputs.release_created == 'true') }}
+    permissions:
+      contents: write
+    uses: yohi/.github/.github/workflows/common-release-assets.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      tag: ${{ needs.bootstrap.outputs.tag || needs.release.outputs.tag_name }}
+      artifact_name: freedom-package
+      asset_file: freedom.tgz

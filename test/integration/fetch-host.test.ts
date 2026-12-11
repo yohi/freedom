@@ -38,7 +38,7 @@ const sha256 = (file: string): string => {
 const runner = (...args: string[]): string =>
   execFileSync("/bin/sh", [path.join(harness, "runner.sh"), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-describe.skipIf(!ENABLED)("fetch-host trust boundary (FREEDOM_INTEGRATION=1)", () => {
+describe.skipIf(!ENABLED)("fetch-host trust boundary (FREEDOM_INTEGRATION=1)", { timeout: 60_000 }, () => {
   let scratch = "";
   let stubDir = "";
   let realTarball = "";

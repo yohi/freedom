@@ -20,19 +20,25 @@ fixed, so the host's model selection applies. It works without Justice.
 
 ## Status
 
-- Pre-release. Not published to npm. `package.json` has `private: true`.
-- License: MIT (Owner decision). Publication still needs a separate Owner
-  approval.
+- Version 0.1.0 is the initial Agent Library release candidate. Distribution is
+  through GitHub Packages only; a version in `package.json` is not proof of publication.
+- License: MIT. See [Releases](https://github.com/yohi/freedom/releases) for published artifacts.
 
 ## Install
 
-Not performed yet. Once published, pin an exact version:
+After publication to GitHub Packages, configure the `@yohi` scope to use
+`https://npm.pkg.github.com` in the package manager's npm configuration.
+If authentication is required, use a suitably scoped GitHub credential via the
+package manager's documented authentication mechanism; never commit credentials.
+Pin the plugin version in the OpenCode configuration:
 
 ```sh
-opencode plugin add @yohi/freedom@<exact version>
+opencode plugin add @yohi/freedom@0.1.0
 ```
 
-or add a `plugins` entry in the OpenCode configuration.
+or add a `plugins` entry in the OpenCode configuration. Registry installation
+has not yet been verified on a live OpenCode host. The release tarball is also
+intended to be available as a GitHub Release asset.
 
 - Supported host: OpenCode v2.5.1 only. v2.3.2 and v2.4.2 are unsupported.
   Only Linux x64 was tested.
