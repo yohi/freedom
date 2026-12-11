@@ -139,7 +139,10 @@ def main():
     LOG_DIR = args.log_dir
     GLOBAL_DELAY = args.delay
     os.makedirs(LOG_DIR, exist_ok=True)
-    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)  # binds here; raises if the port is taken
+    # The harness waits for this line: it proves that THIS process owns the port, not merely that something answers.
+    print(f"mock listening on 127.0.0.1:{args.port}", flush=True)
+    server.serve_forever()
 
 
 if __name__ == "__main__":

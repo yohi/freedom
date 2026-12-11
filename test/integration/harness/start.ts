@@ -2,7 +2,7 @@
  * Starts the host server and the mock LLM of one run root on free local ports, and retries with new ports when a
  * process loses the port race. `freePort()` can only report a port that was free a moment ago: another process may
  * take it before the host or the mock binds it. So a start is accepted only when the server logged "server
- * listening", both processes are still alive, and the mock answers on its port; otherwise the run's processes are
+ * listening", both processes are still alive, and the mock logged that it bound its port; otherwise the run's processes are
  * stopped and everything is started again on new ports (the callers' config is rewritten through `writeConfig`).
  *
  * A start that neither listens nor fails within the wait (a slow host, not a lost race) is not retried: it throws,
@@ -40,12 +40,18 @@ const alive = (pidFile: string): boolean => {
   }
 };
 
-const mockAnswers = async (port: number): Promise<boolean> => {
-  try {
-    return (await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(2000) })).ok;
-  } catch {
-    return false;
+/**
+ * True once the mock logged that it bound its port. The line is printed after the bind succeeded, so it ties the port
+ * to this process (an HTTP answer could come from another process that took the port). False when the mock died first
+ * or never logged it in time.
+ */
+const mockBound = async (port: number, logFile: string, pidFile: string): Promise<boolean> => {
+  for (let i = 0; i < 25; i++) {
+    if (fs.existsSync(logFile) && fs.readFileSync(logFile, "utf8").includes(`mock listening on 127.0.0.1:${port}`)) return true;
+    if (!alive(pidFile)) return false;
+    await sleep(200);
   }
+  return false;
 };
 
 export interface StartOptions {
@@ -89,9 +95,9 @@ export async function startHost(o: StartOptions): Promise<{ serverPort: number; 
       else if (!alive(serverPid) || !alive(mockPid)) outcome = "died";
     }
     if (outcome === "timeout") throw new Error("host server did not start; see server.log");
-    if (outcome === "listening" && alive(mockPid) && alive(serverPid) && (await mockAnswers(mockPort))) return { serverPort, mockPort };
+    if (outcome === "listening" && alive(mockPid) && alive(serverPid) && (await mockBound(mockPort, mockLog, mockPid))) return { serverPort, mockPort };
 
-    last ||= outcome === "died" ? "a process exited during start" : "the mock LLM does not answer";
+    last ||= outcome === "died" ? "a process exited during start" : "the mock LLM did not report binding its port";
     log(`attempt ${attempt} failed (${last}); stopping and retrying on new ports`);
     runner("stop", o.root); // throws when a process cannot be stopped: never start a second set next to a survivor
     for (const f of [serverLog, mockLog]) if (fs.existsSync(f)) fs.renameSync(f, `${f}.attempt-${attempt}`);
