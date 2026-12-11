@@ -1,0 +1,114 @@
+import { realpathSync, statSync } from "node:fs";
+import { Plugin } from "@opencode/plugin";
+import { AgentRegistry } from "./agents/register.js";
+import { installGuard } from "./guard/guard.js";
+import { createNativePort, type FreedomContext, type NativeRegistration } from "./native.js";
+import { parseOptions, type FsPort } from "./options.js";
+
+const nodeFs: FsPort = {
+  realpath(p) {
+    try {
+      return realpathSync(p);
+    } catch {
+      return undefined;
+    }
+  },
+  isDirectory(p) {
+    try {
+      return statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+};
+
+const log = (text: string): void => console.error(`[freedom] ${text}`);
+const noop = async (): Promise<void> => {};
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Disposes each guard hook once; resolves to the number whose dispose rejected or threw (never rejects). */
+async function withdrawGuard(guard: readonly NativeRegistration[]): Promise<number> {
+  const outcomes = await Promise.allSettled(guard.map((r) => Promise.resolve().then(() => r.dispose())));
+  return outcomes.filter((o) => o.status === "rejected").length;
+}
+
+/**
+ * Plugin entry (Agent Library MVP, spec "Scope amendment"): parseOptions -> createNativePort -> new AgentRegistry
+ * (no host call) -> installGuard -> AgentRegistry.register. Session Preparation is on hold (gate G3): this module
+ * registers no tool, no `tool.transform` and no handoff hook, and no option, env var or flag enables them (ledger
+ * R14). `allowedDirectories` is validated but has no effect.
+ *
+ * Safety contract (F-002, spec 4):
+ * - Both guard hooks are registered before any Freedom agent. If either fails, no agent is registered.
+ * - If an agent registration fails, the agents registered so far are withdrawn first; the guard is withdrawn only
+ *   when every agent withdrawal is confirmed (its dispose resolved). Otherwise the guard stays in place.
+ * - Cleanup follows the same order: agents first, the guard only after every agent withdrawal is confirmed, each
+ *   registration disposed at most once. A collision dispose already in flight is awaited, not repeated.
+ * - Nothing is reported as withdrawn unless its dispose resolved ("setup failed, nothing registered" only then).
+ * - setup never rejects. A rejection would make the host close the plugin scope and withdraw every registration
+ *   unconditionally, including a guard hook protecting an agent whose withdrawal is unconfirmed. On unload the host
+ *   still closes the scope after this cleanup; it withdraws in reverse registration order, so agents (registered
+ *   after the guard) go before the guard hooks (host source, v2.5.1; not exercised at runtime).
+ */
+export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
+  const parsed = parseOptions(ctx.options, nodeFs);
+  if (!parsed.ok) {
+    log(`invalid options, nothing registered: ${parsed.error}`);
+    return noop;
+  }
+  for (const warning of parsed.warnings) log(warning);
+
+  const port = createNativePort(ctx as FreedomContext);
+  const registry = new AgentRegistry(port, () =>
+    log("the agent.updated stream was lost: agent definitions can no longer be verified, so Freedom stays fail-closed until the host is restarted"),
+  );
+
+  const installed = await installGuard(port, registry);
+  if (!installed.ok) {
+    log(
+      installed.residual === 0
+        ? `setup failed, nothing registered: ${installed.error}`
+        : `setup failed, no agent registered; ${installed.residual} guard hook(s) could not be withdrawn and may stay active: ${installed.error}`,
+    );
+    return noop;
+  }
+  const guard = installed.registrations;
+
+  let failure: string | undefined;
+  try {
+    const registered = await registry.register();
+    if (!registered.ok) failure = `agent registration failed for ${registered.failed}`;
+  } catch (e) {
+    failure = `agent registration failed: ${message(e)}`;
+  }
+  if (failure !== undefined) {
+    const agents = await registry.dispose();
+    if (!agents.confirmed) {
+      log(`setup failed: ${failure}; withdrawal of ${agents.residual.join(", ")} is unconfirmed, so the guard stays in place`);
+      return noop;
+    }
+    const residualHooks = await withdrawGuard(guard);
+    log(
+      residualHooks === 0
+        ? `setup failed, nothing registered: ${failure}`
+        : `setup failed: ${failure}; no agent registered, but ${residualHooks} guard hook(s) could not be withdrawn and may stay active`,
+    );
+    return noop;
+  }
+
+  let cleaning: Promise<void> | undefined;
+  return () => {
+    cleaning ??= (async () => {
+      const agents = await registry.dispose();
+      if (!agents.confirmed) {
+        log(`cleanup: withdrawal of ${agents.residual.join(", ")} is unconfirmed, so the guard stays in place`);
+        return;
+      }
+      const residualHooks = await withdrawGuard(guard);
+      if (residualHooks > 0) log(`cleanup: ${residualHooks} guard hook(s) could not be withdrawn and may stay active`);
+    })();
+    return cleaning;
+  };
+}
+
+export default Plugin.define({ id: "freedom", setup });
