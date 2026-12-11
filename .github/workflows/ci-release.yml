@@ -15,6 +15,7 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' }}
     uses: yohi/.github/.github/workflows/common-ci-bun.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
     with:
+      bun_version: "1.4.5"
       commands: bash scripts/verify-release-package.sh
       artifact_name: freedom-package
       artifact_path: release-artifacts/freedom.tgz
