@@ -181,7 +181,8 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
       fs.writeFileSync(path.join(evidence, "stop.txt"), runner("stop", root));
       stopped = true;
     } finally {
-      for (const name of ["server.log", "mock.log", "observations.json"]) {
+      const attemptLogs = fs.readdirSync(root).filter((name) => /^(server|mock)\.log\.attempt-/.test(name));
+      for (const name of ["server.log", "mock.log", "observations.json", ...attemptLogs]) {
         const src = path.join(root, name);
         if (fs.existsSync(src)) fs.copyFileSync(src, path.join(evidence, name));
       }
@@ -476,7 +477,8 @@ describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
       fs.writeFileSync(path.join(g1Evidence, "stop.txt"), runner("stop", root));
       stopped = true;
     } finally {
-      for (const name of ["server.log", "mock.log", "g1-observations.json"]) {
+      const attemptLogs = fs.readdirSync(root).filter((name) => /^(server|mock)\.log\.attempt-/.test(name));
+      for (const name of ["server.log", "mock.log", "g1-observations.json", ...attemptLogs]) {
         const src = path.join(root, name);
         if (fs.existsSync(src)) fs.copyFileSync(src, path.join(g1Evidence, name));
       }
