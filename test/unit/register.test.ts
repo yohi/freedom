@@ -831,12 +831,15 @@ describe("native port", () => {
   it("sessionAgent reads the agent from session.get alone, never the conversation", async () => {
     const fake = new Fake(allGood);
     fake.session.get = async () => sessionInfo();
+    let contextCalls = 0;
     fake.session.context = async () => {
+      contextCalls++;
       throw new Error("session.context must not be called");
     };
     const r = await createNativePort(fake.ctx()).sessionAgent("ses_child");
     expect(r.ok).toBe(true);
     expect(r.ok && typeof r.agent).toBe("string");
+    expect(contextCalls).toBe(0);
   });
 
   it("sessionAgent: absent session → agent undefined; get failure and malformed session → {ok:false}", async () => {
