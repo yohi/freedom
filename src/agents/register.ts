@@ -308,7 +308,7 @@ function applySpec(editor: AgentEditor, spec: AgentSpec): void {
     if (editor.get(spec.id) !== undefined) return;
     editor.update(spec.id, (agent) => {
       agent.description = spec.description;
-      agent.mode = "subagent";
+      agent.mode = spec.mode;
       agent.system = spec.system;
       agent.permissions = rulesFor(spec.role).map((r) => ({ action: r.action, resource: r.resource, effect: r.effect }));
       if (spec.steps !== undefined) agent.steps = spec.steps;

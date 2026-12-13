@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Expose `freedom/kira`, `freedom/andrew`, and `freedom/meyrin` as primary-agent
+  choices while retaining native `subagent` eligibility.
+- Keep role ceilings in primary sessions, including Kira shell approval and
+  read-only enforcement for Andrew and Meyrin.
+- Preserve the existing G3 FAIL and Session Preparation/handoff HOLD.
+
 ## 0.1.0
 
 Initial Agent Library MVP.

@@ -30,7 +30,7 @@ export const checkIntegrity = (spec: AgentSpec, view: AgentView | undefined): Fi
   if (view === undefined) return "ABSENT";
   if (view.system !== spec.system) return "MISMATCH";
   if (view.description !== spec.description) return "MISMATCH";
-  if (view.mode !== "subagent") return "MISMATCH";
+  if (view.mode !== spec.mode) return "MISMATCH";
   if (!hasRulePrefix(spec, view)) return "MISMATCH";
   return "MATCH";
 };

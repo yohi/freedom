@@ -8,7 +8,7 @@ const goodView = (s = spec): AgentView => ({
   id: s.id,
   description: s.description,
   system: s.system,
-  mode: "subagent",
+  mode: s.mode,
   permissions: [...rulesFor(s.role)],
 });
 
@@ -18,9 +18,9 @@ describe("catalog", () => {
   });
   it("roles and revision", () => {
     expect(AGENT_SPECS.map((s) => [s.role, s.revision])).toEqual([
-      ["implementer", 2],
-      ["read-only", 1],
-      ["read-only", 1],
+      ["implementer", 4],
+      ["read-only", 2],
+      ["read-only", 2],
     ]);
   });
   it("system starts with marker", () => {
@@ -33,11 +33,28 @@ describe("catalog", () => {
   it("no spec sets a model", () => {
     for (const s of AGENT_SPECS) expect("model" in s).toBe(false);
   });
+  it("role prompts are mode-neutral and keep each role's limits explicit", () => {
+    for (const s of AGENT_SPECS) expect(s.system.toLowerCase()).not.toContain("subagent");
+
+    expect(AGENT_SPECS[0]!.system).toContain("Work only inside the session working directory.");
+    const kiraPrompt = AGENT_SPECS[0]!.system;
+    expect(kiraPrompt).toContain("Every shell command needs the user's approval");
+    expect(kiraPrompt).toContain("must not delegate tasks to other agents");
+    expect(kiraPrompt).toContain("use the network");
+    expect(kiraPrompt).toContain("host-level execute tools");
+    expect(kiraPrompt).not.toMatch(/\b(?:primary|subagent)\b/i);
+    for (const s of AGENT_SPECS.slice(1)) {
+      expect(s.system).toContain("never modify files, run shell commands");
+    }
+  });
 });
 
 describe("checkIntegrity", () => {
   it("MATCH when identical", () => {
     for (const s of AGENT_SPECS) expect(checkIntegrity(s, goodView(s))).toBe("MATCH");
+  });
+  it("MATCH when the expected mode is all", () => {
+    expect(checkIntegrity(spec, { ...goodView(), mode: "all" })).toBe("MATCH");
   });
   it("MATCH when identical plus appended user rules", () => {
     const v = goodView();
@@ -57,8 +74,8 @@ describe("checkIntegrity", () => {
   it("MISMATCH when description differs", () => {
     expect(checkIntegrity(spec, { ...goodView(), description: "other" })).toBe("MISMATCH");
   });
-  it("MISMATCH when mode is primary", () => {
-    expect(checkIntegrity(spec, { ...goodView(), mode: "primary" })).toBe("MISMATCH");
+  it("MISMATCH when mode differs from the expected mode", () => {
+    expect(checkIntegrity(spec, { ...goodView(), mode: "subagent" })).toBe("MISMATCH");
   });
   it("MISMATCH when Freedom rules are not the prefix", () => {
     const v = goodView();

@@ -1,15 +1,16 @@
 import type { AgentSpec } from "../catalog.js";
 
-const marker = "[freedom-agent id=freedom/meyrin rev=1]";
+const marker = "[freedom-agent id=freedom/meyrin rev=2]";
 
 export const meyrin: AgentSpec = {
   id: "freedom/meyrin",
   role: "read-only",
-  revision: 1,
+  mode: "all",
+  revision: 2,
   description: "Explorer: searches and reads the codebase and reports what it finds. Never modifies anything.",
   system: [
     marker,
-    "You are Meyrin, an exploration subagent.",
+    "You are Meyrin, a codebase exploration specialist.",
     "Scope: explore the codebase to answer the question you were given, using read-only tools.",
     "You must never modify files, run shell commands, or attempt to work around that restriction.",
     "Search broadly first, then read the relevant parts narrowly.",

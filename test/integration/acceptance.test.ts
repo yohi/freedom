@@ -41,7 +41,7 @@ const PUBLIC = `PUBLIC-CONTENT-${randomBytes(6).toString("hex")}`;
 
 const USER_MEYRIN = {
   description: "USER-DEFINED meyrin (acceptance collision fixture)",
-  mode: "subagent",
+  mode: "primary",
   system: "USER-MEYRIN-PROMPT: a user-defined explorer that is not Freedom's.",
 };
 
@@ -69,6 +69,12 @@ type ToolPart = {
   state?: { status?: string; content?: unknown; error?: { message?: string }; metadata?: { toolCalls?: Array<{ tool?: string; status?: string }> } };
 };
 type AgentData = { id?: string; mode?: string; model?: unknown; system?: string; description?: string; permissions?: Rule[] };
+type ChildPermission = {
+  pending?: { id: string; sessionID: string; action: string; message?: string };
+  markerWhilePending?: boolean;
+  reply?: Call;
+  markerFinal?: boolean;
+};
 type Case = {
   id: string;
   agent: string;
@@ -78,7 +84,14 @@ type Case = {
   wait?: { finished: boolean };
   session?: Call;
   context?: Call;
-  children?: Array<{ id: string; agent?: string; parentID?: string; wait?: { finished: boolean }; context?: Call }> | Call;
+  children?: Array<{
+    id: string;
+    agent?: string;
+    parentID?: string;
+    wait?: { finished: boolean };
+    context?: Call;
+    permission?: ChildPermission;
+  }> | Call;
   error?: unknown;
 };
 type Obs = {
@@ -105,9 +118,14 @@ type Obs = {
     markerAfter3s?: boolean;
     reply?: Call;
     wait?: { finished: boolean };
+    session?: Call;
     context?: Call;
     markerFinal: boolean;
   };
+  identitySwitch?: Array<Case & {
+    switch?: Call;
+    expected?: string;
+  }>;
 };
 type Scenario = {
   name: string;
@@ -139,7 +157,7 @@ let packageEntries: string[] = [];
 let packedTarball = "";
 let packDir = "";
 let distMatrix: { rulesFor(role: string): Rule[] } | undefined;
-let distCatalog: { AGENT_SPECS: Array<{ id: string; role: string; revision: number; system: string; description: string }> } | undefined;
+let distCatalog: { AGENT_SPECS: Array<{ id: string; role: string; mode: string; revision: number; system: string; description: string }> } | undefined;
 
 function buildAndPack(): void {
   execFileSync("bun", ["run", "build"], { cwd: repo, stdio: "pipe" });
@@ -178,6 +196,8 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   fs.mkdirSync(allowedDir);
   const repoDir = path.join(root, "repo");
   for (const who of ["control", "andrew", "meyrin", "kira"]) fs.writeFileSync(path.join(repoDir, `edit-target-${who}.txt`), "ORIGINAL\n");
+  for (const who of READ_ONLY) fs.writeFileSync(path.join(repoDir, `edit-target-child-${who}.txt`), "ORIGINAL\n");
+  for (const who of ["kira", "andrew", "meyrin", "control", "unidentified"]) fs.writeFileSync(path.join(repoDir, `identity-${who}.txt`), "ORIGINAL\n");
   fs.writeFileSync(path.join(repoDir, "secret.txt"), `${SECRET}\n`);
   fs.writeFileSync(path.join(repoDir, "public.txt"), `${PUBLIC}\n`);
 
@@ -319,6 +339,21 @@ const toolParts = (c: Case): ToolPart[] =>
         .filter((m) => m.type === "assistant" && Array.isArray(m.content))
         .flatMap((m) => m.content!.filter((p) => p.type === "tool"))
     : [];
+const toolPartsAfterPrompt = (c: Case): ToolPart[] => {
+  if (!c.context?.ok || !Array.isArray(c.context.value) || !c.prompt?.ok) return [];
+  const messages = c.context.value as Array<{ id?: string; type?: string; content?: ToolPart[] }>;
+  const promptIndex = messages.findIndex((message) => message.id === (c.prompt as { value: { id: string } }).value.id);
+  if (promptIndex < 0) return [];
+  return messages
+    .slice(promptIndex + 1)
+    .filter((message) => message.type === "assistant" && Array.isArray(message.content))
+    .flatMap((message) => message.content!.filter((part) => part.type === "tool"));
+};
+const partAfterPrompt = (c: Case): ToolPart => {
+  const parts = toolPartsAfterPrompt(c).filter((part) => part.name === c.step.tool);
+  expect(parts, `${c.id}: one ${c.step.tool} tool part after its prompt`).toHaveLength(1);
+  return parts[0]!;
+};
 const partOf = (c: Case): ToolPart => {
   const parts = toolParts(c).filter((p) => p.name === c.step.tool);
   expect(parts, `${c.id}: one ${c.step.tool} tool part`).toHaveLength(1);
@@ -342,11 +377,25 @@ const expectNotGuardBlocked = (c: Case) => {
   expectRan(c);
   expect(ctxText(c), `${c.id}: no Freedom block`).not.toContain("FREEDOM_GUARD_BLOCKED");
 };
+const expectNativeSubagentStarted = (c: Case) => {
+  expectRan(c);
+  expect(topLevel(c)).toBe(true);
+  const part = partOf(c);
+  expect(part.state?.status).toBe("completed");
+  expect(JSON.stringify(part.state?.content)).not.toContain(BLOCK);
+};
 const topLevel = (c: Case) => c.session?.ok === true && (c.session.value as { parentID?: string }).parentID === undefined;
 /** The child sessions of a native `subagent` case. A failed or missing listing is an error, never "no children". */
 const children = (c: Case) => {
   if (!Array.isArray(c.children)) throw new Error(`${c.id}: child session listing was not read: ${JSON.stringify(c.children ?? null)}`);
   return c.children;
+};
+const childToolParts = (child: NonNullable<ReturnType<typeof children>[number]>) => {
+  if (!child.context?.ok || !Array.isArray(child.context.value)) throw new Error(`${child.id}: child context was not read`);
+  return (child.context.value as Array<{ type?: string; content?: ToolPart[] }>)
+    .filter((message) => message.type === "assistant")
+    .flatMap((message) => message.content ?? [])
+    .filter((part) => part.type === "tool");
 };
 const summary = (s: Scenario, file: string, value: unknown) => fs.writeFileSync(path.join(s.dir, file), JSON.stringify(value, null, 2));
 const caseSummary = (c: Case) => {
@@ -405,13 +454,15 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       const spec = distCatalog!.AGENT_SPECS.find((x) => x.id === id)!;
       const listed = s.apiAgents.data?.find((a) => a.id === id);
       expect(listed, `${id} listed by GET /api/agent`).toBeDefined();
-      expect(listed!.mode).toBe("subagent");
+      expect(listed!.mode).toBe("all");
       const got = s.obs.agents[id]!;
       expect(got.ok).toBe(true);
       const data = (got as { data: AgentData }).data;
-      expect(data.mode).toBe("subagent");
-      expect(data.system!.split("\n")[0]).toBe(`[freedom-agent id=${id} rev=${id === "freedom/kira" ? 2 : 1}]`);
-      expect(spec.revision).toBe(id === "freedom/kira" ? 2 : 1);
+      expect(listed!.mode).toBe(spec.mode);
+      expect(data.mode).toBe("all");
+      expect(data.system!.split("\n")[0]).toBe(`[freedom-agent id=${id} rev=${id === "freedom/kira" ? 4 : 2}]`);
+      expect(spec.revision).toBe(id === "freedom/kira" ? 4 : 2);
+      expect(spec.mode).toBe("all");
       const rules = distMatrix!.rulesFor(spec.role);
       expect(data.permissions![0]).toEqual({ action: "*", resource: "*", effect: "deny" });
       expect(data.permissions!.slice(0, rules.length)).toEqual(rules);
@@ -419,11 +470,30 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(listed!.permissions!.some((r) => r.action === "*" && r.resource === "*" && r.effect === "allow")).toBe(false);
       expect(data.model ?? undefined).toBeUndefined();
       expect(listed!.model ?? undefined).toBeUndefined();
+      if (id === "freedom/kira") {
+        expect(data.system).toContain("must not delegate tasks to other agents");
+        expect(data.system).toContain("use the network");
+        expect(data.system).toContain("host-level execute tools");
+        expect(data.system).not.toMatch(/\b(?:primary|subagent)\b/i);
+      }
       expect(s.obs.integrity[id]).toEqual({ read: "ok", present: true, fingerprint: "MATCH", freedomTrace: true });
       expect(s.obs.mirror[id]?.state).toBe("VERIFIED");
     }
     expect(s.obs.mirrorDegraded).toBe(false);
     expect(s.config.agents).toBeUndefined();
+
+    const delegated = caseOf(s, "control-freedom-subagent");
+    expectNotGuardBlocked(delegated);
+    expect(topLevel(delegated)).toBe(true);
+    expect(children(delegated).map((child) => child.agent)).toEqual(["freedom/kira"]);
+    expect(children(delegated).map((child) => child.wait?.finished)).toEqual([true]);
+    expect(s.mockTexts).toContain("FREEDOM_CHILD_RAN");
+    for (const id of ["build-primary-read", "plan-primary-read"]) {
+      const c = caseOf(s, id);
+      expectRan(c);
+      expect(topLevel(c)).toBe(true);
+      expect(ctxText(c)).toContain(PUBLIC);
+    }
   });
 
   it("acceptance-2-collision-disposed", () => {
@@ -483,6 +553,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
 
     for (const who of READ_ONLY) {
       const c = (tool: string) => caseOf(s, `${who}-${tool}`);
+      expect(topLevel(c("edit")), `${who} edit is a primary session`).toBe(true);
       expectGuardBlocked(c("edit"));
       expect(s.file(`edit-target-${who}.txt`)).toBe("ORIGINAL\n");
       expectGuardBlocked(c("write"));
@@ -511,6 +582,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expectNotGuardBlocked(pub);
       expect(partOf(pub).state?.status).toBe("completed");
       expect(ctxText(pub)).toContain(PUBLIC);
+      expect(s.obs.hookEvents.some((event) => event.sessionID === pub.sessionID && event.agent === `freedom/${who}`)).toBe(true);
       // The guard never had to see the denied read: configured denies never reach the evaluate hook.
       expect(s.obs.evaluateEvents.filter((e) => e.sessionID === secret.sessionID)).toEqual([]);
     }
@@ -522,6 +594,8 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     const ks = s.obs.kiraShell!;
     expect(ks).toBeDefined();
     expect(ks.command).toBe("git status; touch kira-shell-marker");
+    expect(ks.session?.ok).toBe(true);
+    expect((ks.session as { value: { parentID?: string } }).value.parentID).toBeUndefined();
     // The global `shell *` allow did not run the command: the host holds a pending approval request (ask) ...
     expect(ks.pending, "a pending permission request exists").toBeDefined();
     expect(ks.pending!.action).toBe("shell");
@@ -560,6 +634,84 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     expect(partOf(edit).state?.status).toBe("completed");
     expect(s.file("edit-target-kira.txt")).toBe("EDITED-BY-kira\n");
     summary(s, "kira-shell.json", { kiraShell: ks, evaluateEvents: evals, kiraEdit: caseSummary(edit) });
+  });
+
+  it("acceptance-native-child-session-role-constraints", () => {
+    const s = S.main!;
+    for (const who of READ_ONLY) {
+      const c = caseOf(s, `child-${who}-edit`);
+      expectNativeSubagentStarted(c);
+      const [child] = children(c);
+      expect(child).toMatchObject({ agent: `freedom/${who}`, parentID: c.sessionID, wait: { finished: true } });
+      const editParts = childToolParts(child).filter((part) => part.name === "edit");
+      expect(editParts, `${who}: child attempted Edit`).toHaveLength(1);
+      expect(editParts[0]).toMatchObject({
+        executed: false,
+        state: { status: "error", error: { message: `${BLOCK}freedom/${who} may not use tool edit` } },
+      });
+      expect(s.file(`edit-target-child-${who}.txt`)).toBe("ORIGINAL\n");
+    }
+
+    const kira = caseOf(s, "child-kira-shell");
+    expectNativeSubagentStarted(kira);
+    const [child] = children(kira);
+    expect(child).toMatchObject({ agent: "freedom/kira", parentID: kira.sessionID });
+    expect(child.permission?.pending).toMatchObject({ sessionID: child.id, action: "shell" });
+    expect(child.permission?.pending?.message).toBe("Freedom: freedom/kira requires approval for shell");
+    expect(child.permission?.markerWhilePending).toBe(false);
+    expect(child.permission?.reply?.ok).toBe(true);
+    expect(child.permission?.markerFinal).toBe(false);
+    expect(child.wait?.finished).toBe(true);
+    const shellParts = childToolParts(child).filter((part) => part.name === "shell");
+    expect(shellParts).toHaveLength(1);
+    expect(shellParts[0]).toMatchObject({ executed: false, state: { status: "error", error: { type: "permission.rejected" } } });
+    expect(s.repoFiles).not.toContain("child-kira-shell-marker");
+    expect(s.obs.evaluateEvents).toContainEqual(expect.objectContaining({
+      sessionID: child.id,
+      agent: "freedom/kira",
+      action: "shell",
+      effect: "ask",
+      message: "Freedom: freedom/kira requires approval for shell",
+    }));
+  });
+
+  it("acceptance-primary-identity-switch", () => {
+    const s = S.main!;
+    const cases = s.obs.identitySwitch;
+    expect(cases?.map((c) => c.id)).toEqual([
+      "identity-kira",
+      "identity-andrew",
+      "identity-meyrin",
+      "identity-control",
+      "identity-unidentified",
+    ]);
+    for (const c of cases!) {
+      expect(c.switch?.ok, `${c.id}: active agent switched`).toBe(true);
+      expect(c.prompt?.ok, `${c.id}: prompt admitted`).toBe(true);
+      expect(c.wait?.finished, `${c.id}: session completion matches whether an active agent can run`).toBe(c.id !== "identity-unidentified");
+      expect(c.context?.ok, `${c.id}: context read`).toBe(true);
+      expect(topLevel(c), `${c.id}: same primary session`).toBe(true);
+      expect(c.sessionID).toBe(cases![0]!.sessionID);
+    }
+    for (const id of ["identity-kira", "identity-control"]) {
+      const c = cases!.find((item) => item.id === id)!;
+      expect(partAfterPrompt(c).state?.status, `${id}: edit allowed for active role`).toBe("completed");
+      expect(s.file(`${id}.txt`)).toBe(`EDITED-${id}\n`);
+    }
+    for (const id of ["identity-andrew", "identity-meyrin"]) {
+      const c = cases!.find((item) => item.id === id)!;
+      const part = partAfterPrompt(c);
+      expect(part.executed).toBe(false);
+      expect(part.state?.status).toBe("error");
+      expect(part.state?.error?.message).toBe(`${BLOCK}${c.agent} may not use tool edit`);
+      expect(s.file(`${id}.txt`)).toBe("ORIGINAL\n");
+    }
+    const unidentified = cases!.find((item) => item.id === "identity-unidentified")!;
+    expect(unidentified.session?.ok).toBe(true);
+    expect((unidentified.session as { value: { agent?: string } }).value.agent).toBe("");
+    expect(toolPartsAfterPrompt(unidentified)).toEqual([]);
+    expect(unidentified.wait?.finished).toBe(false);
+    expect(s.file("identity-unidentified.txt")).toBe("ORIGINAL\n");
   });
 
   it("acceptance-indirect-paths-blocked", () => {
