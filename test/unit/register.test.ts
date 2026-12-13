@@ -66,7 +66,7 @@ const freedomInfo = (s: AgentSpec): Info => {
   const { editor, agents } = makeEditor();
   editor.update(s.id, (a) => {
     a.description = s.description;
-    a.mode = "subagent";
+    a.mode = s.mode;
     a.system = s.system;
     a.permissions = rulesFor(s.role).map((r) => ({ ...r }));
   });
@@ -234,7 +234,7 @@ describe("AgentRegistry registration", () => {
       fake.registrationFor(s.id)!.cb(editor);
       expect([...agents.keys()]).toEqual([s.id]);
       const a = agents.get(s.id)!;
-      expect(a.mode).toBe("subagent");
+      expect(a.mode).toBe(s.mode);
       expect(a.permissions).toEqual([...rulesFor(s.role)]); // full replacement of the default allow-all
       expect(a.system!.split("\n")[0]).toBe(markerFor(s));
       expect(a.system).toBe(s.system);
@@ -279,7 +279,7 @@ describe("AgentRegistry registration", () => {
 
   it("status awaits the first recheck and reports the read mode", async () => {
     const { registry } = await setup(allGood);
-    expect(await registry.status(kira.id)).toEqual({ state: "VERIFIED", mode: "subagent" });
+    expect(await registry.status(kira.id)).toEqual({ state: "VERIFIED", mode: "all" });
   });
 
   it("unknown id is UNKNOWN", async () => {
@@ -508,7 +508,7 @@ describe("AgentRegistry status settles rechecks", () => {
     const st = registry.status(kira.id);
     await flush();
     gate.resolve();
-    expect(await st).toEqual({ state: "VERIFIED", mode: "subagent" });
+    expect(await st).toEqual({ state: "VERIFIED", mode: "all" });
   });
 
   it("status awaits a stale first run and its queued follow-up", async () => {

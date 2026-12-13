@@ -9,7 +9,7 @@ Design: [docs/superpowers/specs/2026-12-11-freedom-mvp-design.md][spec].
 
 ## Purpose
 
-The Agent Library MVP registers three namespaced subagents:
+The Agent Library MVP registers three namespaced agents:
 
 - `freedom/kira`: implementer (read, edit, shell with approval).
 - `freedom/andrew`: read-only.
@@ -50,9 +50,20 @@ intended to be available as a GitHub Release asset.
 
 ## Usage
 
-Call the agents through the native `subagent` tool. Native running,
-background execution, notifications, cancellation, and model selection all
-come from the host.
+The non-hidden Freedom agents appear in OpenCode's primary-agent choices and
+remain eligible targets for the native `subagent` tool:
+
+- Select `freedom/kira`, `freedom/andrew`, or `freedom/meyrin` as the primary
+  agent to use it in the current session. This does not create a child session
+  or provide context isolation.
+- An `@` mention is not itself a spawned subagent. Delegation happens when the
+  host invokes its native `subagent` tool; the host controls child sessions,
+  background execution, notifications, cancellation, and model selection.
+
+The role-based Permission Guard applies in both primary and child-session use.
+Kira can edit and its shell requests require approval. Andrew and Meyrin remain
+read-only. Read-only is not an OS sandbox, and later plugin hooks or user
+resource policies retain the limitations described below.
 
 ## Permissions
 
@@ -122,6 +133,9 @@ See [spec section 13][spec].
 - N1-N10 are host internals, re-checked on every OpenCode upgrade.
 - `VERIFIED` means definition integrity, not origin authentication.
   Permission-only collisions are undetectable.
+- In the v2.5.1 acceptance run, switching a primary session among Freedom IDs
+  changed the enforced role; switching to a non-Freedom ID left host permissions
+  unchanged. An empty agent ID did not dispatch a model/tool call in the host.
 - Resource-level defaults (for example the `.env` ask) can be widened by user
   rules within the ceiling.
 - Read-only is not a sandbox. Approved kira shell commands run with the

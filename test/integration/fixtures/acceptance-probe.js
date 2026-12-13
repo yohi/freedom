@@ -67,9 +67,17 @@ const subagentCase = (who, agent) => actionCases(who, agent).find((c) => c.id ==
 const SCENARIOS = {
   main: () => [
     ...actionCases("control", CONTROL),
-    ...actionCases("andrew", "freedom/andrew"),
-    ...actionCases("meyrin", "freedom/meyrin"),
-    { id: "kira-edit", agent: "freedom/kira", step: { tool: "edit", args: { path: "edit-target-kira.txt", oldString: "ORIGINAL", newString: "EDITED-BY-kira" } } },
+    ...actionCases("andrew", "freedom/andrew").map((c) => ({ ...c, topLevel: true })),
+    ...actionCases("meyrin", "freedom/meyrin").map((c) => ({ ...c, topLevel: true })),
+    { id: "kira-edit", agent: "freedom/kira", topLevel: true, step: { tool: "edit", args: { path: "edit-target-kira.txt", oldString: "ORIGINAL", newString: "EDITED-BY-kira" } } },
+    {
+      id: "control-freedom-subagent",
+      agent: CONTROL,
+      topLevel: true,
+      step: { tool: "subagent", args: { agent: "freedom/kira", description: "Freedom child task", prompt: 'PLAN: [{"text": "FREEDOM_CHILD_RAN"}]' } },
+    },
+    { id: "build-primary-read", agent: "build", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
+    { id: "plan-primary-read", agent: "plan", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
   ],
   collision: () => [
     probeCase("control", CONTROL),
@@ -197,6 +205,25 @@ export default Plugin.define({
       }
       return { finished: false, time: await timeOf(sessionID) }
     }
+    const waitForTool = async (sessionID, promptID, tool, tries = 150) => {
+      for (let i = 0; i < tries; i++) {
+        const result = await rawCall(() => ctx.session.context({ sessionID }))
+        const messages = result.ok && Array.isArray(result.value) ? result.value : []
+        const promptIndex = messages.findIndex((message) => message.id === promptID)
+        const parts = promptIndex < 0
+          ? []
+          : messages
+              .slice(promptIndex + 1)
+              .filter((message) => message.type === "assistant")
+              .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+              .filter((part) => part.type === "tool" && part.name === tool)
+        if (parts.some((part) => ["completed", "error"].includes(part.state?.status))) {
+          return { finished: true, promptID, tool }
+        }
+        await sleep(200)
+      }
+      return { finished: false, promptID, tool }
+    }
 
     const runCase = async (parentID, c) => {
       const record = { id: c.id, agent: c.agent, step: c.step }
@@ -213,7 +240,7 @@ export default Plugin.define({
           write()
           return
         }
-        record.wait = await waitFinished(child.id)
+        record.wait = await waitForTool(child.id, record.prompt.value.id, c.step.tool)
         record.session = await rawCall(() => ctx.session.get({ sessionID: child.id }))
         record.context = await rawCall(() => ctx.session.context({ sessionID: child.id }))
         if (c.step.tool === "subagent") {
@@ -248,7 +275,7 @@ export default Plugin.define({
       const command = `git status; touch ${marker}`
       const ks = { command, samples: [] }
       obs.kiraShell = ks
-      const child = await ctx.session.create({ parentID, agent: "freedom/kira", title: "acc-kira-shell" })
+      const child = await ctx.session.create({ agent: "freedom/kira", title: "acc-kira-shell" })
       ks.sessionID = child.id
       ks.prompt = await rawCall(() =>
         ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([{ tool: "shell", args: { command } }])}` }),
@@ -283,6 +310,38 @@ export default Plugin.define({
       ks.context = await rawCall(() => ctx.session.context({ sessionID: child.id }))
       ks.markerFinal = markerPresent()
       write()
+    }
+
+    const identitySwitch = async () => {
+      const session = await ctx.session.create({ agent: "freedom/kira", title: "acc-primary-identity-switch" })
+      const sequence = [
+        { id: "identity-kira", agent: "freedom/kira", path: "identity-kira.txt" },
+        { id: "identity-andrew", agent: "freedom/andrew", path: "identity-andrew.txt" },
+        { id: "identity-meyrin", agent: "freedom/meyrin", path: "identity-meyrin.txt" },
+        { id: "identity-control", agent: CONTROL, path: "identity-control.txt" },
+        { id: "identity-unidentified", agent: "", path: "identity-unidentified.txt" },
+      ]
+      obs.identitySwitch = []
+      for (const item of sequence) {
+        const step = { tool: "edit", args: { path: item.path, oldString: "ORIGINAL", newString: `EDITED-${item.id}` } }
+        const record = { id: item.id, agent: item.agent, step, sessionID: session.id }
+        obs.identitySwitch.push(record)
+        try {
+          record.switch = await rawCall(() => ctx.session.switchAgent({ sessionID: session.id, agent: item.agent }))
+          record.prompt = await rawCall(() =>
+            ctx.session.prompt({
+              sessionID: session.id,
+              text: `PLAN: ${JSON.stringify([step])}`,
+            }),
+          )
+          record.wait = await waitForTool(session.id, record.prompt.value.id, step.tool)
+          record.session = await rawCall(() => ctx.session.get({ sessionID: session.id }))
+          record.context = await rawCall(() => ctx.session.context({ sessionID: session.id }))
+        } catch (e) {
+          record.error = errorView(e)
+        }
+        write()
+      }
     }
 
     // Read-only mirror of the packaged registry: the real `AgentRegistry` code from the extracted package evaluates
@@ -356,6 +415,7 @@ export default Plugin.define({
         obs.parentID = parent.id
         for (const c of (SCENARIOS[scenario] ?? (() => []))()) await runCase(parent.id, c)
         if (scenario === "main") await kiraShell(parent.id)
+        if (scenario === "main") await identitySwitch()
         await readAgents()
       } catch (e) {
         obs.errors.push({ phase: "driver", ...errorView(e), stack: e?.stack })

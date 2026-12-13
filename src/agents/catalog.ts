@@ -6,11 +6,14 @@ import { meyrin } from "./specs/meyrin.js";
 export interface AgentSpec {
   id: `freedom/${string}`;
   role: Role;
+  mode: AgentMode;
   revision: number;
   description: string;
   system: string; // first line: integrity marker (spec 6.3)
   steps?: number;
 }
+
+export type AgentMode = "primary" | "subagent" | "all";
 
 export const AGENT_SPECS: readonly AgentSpec[] = Object.freeze([kira, andrew, meyrin]);
 
