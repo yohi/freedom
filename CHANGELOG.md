@@ -8,6 +8,19 @@
   read-only enforcement for Andrew and Meyrin.
 - Preserve the existing G3 FAIL and Session Preparation/handoff HOLD.
 
+## [0.2.0](https://github.com/yohi/freedom/compare/v0.1.0...v0.2.0) (2026-12-13)
+
+
+### Features
+
+* Freedom専門AgentのPrimary選択に対応 ([702b735](https://github.com/yohi/freedom/commit/702b7356abc21bb37783b741f7b557eaa870ef98))
+* 専門AgentをPrimaryとNative Subagentに対応 ([944c640](https://github.com/yohi/freedom/commit/944c6409b88719faefb6a2188d3f86068f06d363))
+
+
+### Bug Fixes
+
+* preserve Freedom role constraints and child-session regression coverage ([66d9260](https://github.com/yohi/freedom/commit/66d92607c71ae1f649578c43447753d1e749735f))
+
 ## 0.1.0
 
 Initial Agent Library MVP.
