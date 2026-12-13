@@ -18,7 +18,7 @@ describe("catalog", () => {
   });
   it("roles and revision", () => {
     expect(AGENT_SPECS.map((s) => [s.role, s.revision])).toEqual([
-      ["implementer", 3],
+      ["implementer", 4],
       ["read-only", 2],
       ["read-only", 2],
     ]);
@@ -37,7 +37,12 @@ describe("catalog", () => {
     for (const s of AGENT_SPECS) expect(s.system.toLowerCase()).not.toContain("subagent");
 
     expect(AGENT_SPECS[0]!.system).toContain("Work only inside the session working directory.");
-    expect(AGENT_SPECS[0]!.system).toContain("Every shell command needs the user's approval");
+    const kiraPrompt = AGENT_SPECS[0]!.system;
+    expect(kiraPrompt).toContain("Every shell command needs the user's approval");
+    expect(kiraPrompt).toContain("must not delegate tasks to other agents");
+    expect(kiraPrompt).toContain("use the network");
+    expect(kiraPrompt).toContain("host-level execute tools");
+    expect(kiraPrompt).not.toMatch(/\b(?:primary|subagent)\b/i);
     for (const s of AGENT_SPECS.slice(1)) {
       expect(s.system).toContain("never modify files, run shell commands");
     }

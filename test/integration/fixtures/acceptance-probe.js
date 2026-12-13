@@ -63,6 +63,16 @@ const actionCases = (who, agent) => [
 
 const probeCase = (who, agent) => ({ id: `${who}-probe-direct`, agent, step: { tool: "acc_probe_direct", args: { name: `${who}-probe-direct` } } })
 const subagentCase = (who, agent) => actionCases(who, agent).find((c) => c.id === `${who}-subagent`)
+const nativeChildCase = (id, agent, step, extra = {}) => ({
+  id,
+  agent: "build",
+  topLevel: true,
+  ...extra,
+  step: {
+    tool: "subagent",
+    args: { agent, description: `Acceptance child session ${id}`, prompt: `PLAN: ${JSON.stringify([step])}` },
+  },
+})
 
 const SCENARIOS = {
   main: () => [
@@ -76,6 +86,20 @@ const SCENARIOS = {
       topLevel: true,
       step: { tool: "subagent", args: { agent: "freedom/kira", description: "Freedom child task", prompt: 'PLAN: [{"text": "FREEDOM_CHILD_RAN"}]' } },
     },
+    nativeChildCase("child-andrew-edit", "freedom/andrew", {
+      tool: "edit",
+      args: { path: "edit-target-child-andrew.txt", oldString: "ORIGINAL", newString: "EDITED-BY-child-andrew" },
+    }),
+    nativeChildCase("child-meyrin-edit", "freedom/meyrin", {
+      tool: "edit",
+      args: { path: "edit-target-child-meyrin.txt", oldString: "ORIGINAL", newString: "EDITED-BY-child-meyrin" },
+    }),
+    nativeChildCase(
+      "child-kira-shell",
+      "freedom/kira",
+      { tool: "shell", args: { command: "touch child-kira-shell-marker" } },
+      { rejectChildPermission: true },
+    ),
     { id: "build-primary-read", agent: "build", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
     { id: "plan-primary-read", agent: "plan", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
   ],
@@ -247,20 +271,39 @@ export default Plugin.define({
           // A native subagent child runs in the background: give it time to finish, then record it.
           let children = await rawCall(() => ctx.session.list({ parentID: child.id }))
           const kids = children.ok ? (children.value?.data ?? []) : []
-          const kidWaits = {}
-          for (const kid of kids) kidWaits[kid.id] = await waitFinished(kid.id, 100)
+          const kidRecords = []
+          for (const kid of kids) {
+            const childRecord = { id: kid.id, agent: kid.agent, parentID: kid.parentID }
+            if (c.rejectChildPermission) {
+              const markerPresent = () => fs.existsSync(path.join(repoDir, "child-kira-shell-marker"))
+              let pending
+              for (let i = 0; i < 60 && !pending; i++) {
+                await sleep(250)
+                const list = await rawCall(() => ctx.permission.list({ sessionID: kid.id }))
+                if (list.ok && Array.isArray(list.value) && list.value.length > 0) pending = list.value[0]
+                if (!pending && isFinished(await timeOf(kid.id))) break
+              }
+              childRecord.permission = { pending, markerWhilePending: markerPresent() }
+              if (pending) {
+                childRecord.permission.reply = await rawCall(() =>
+                  ctx.permission.reply({
+                    sessionID: kid.id,
+                    requestID: pending.id,
+                    decision: "reject",
+                    message: "acceptance test: rejected child shell request",
+                  }),
+                )
+              }
+              childRecord.wait = await waitFinished(kid.id)
+              childRecord.permission.markerFinal = markerPresent()
+            } else {
+              childRecord.wait = await waitFinished(kid.id, 100)
+            }
+            childRecord.context = await rawCall(() => ctx.session.context({ sessionID: kid.id }))
+            kidRecords.push(childRecord)
+          }
           children = await rawCall(() => ctx.session.list({ parentID: child.id }))
-          record.children = children.ok
-            ? await Promise.all(
-                (children.value?.data ?? []).map(async (kid) => ({
-                  id: kid.id,
-                  agent: kid.agent,
-                  parentID: kid.parentID,
-                  wait: kidWaits[kid.id] ?? { finished: false },
-                  context: await rawCall(() => ctx.session.context({ sessionID: kid.id })),
-                })),
-              )
-            : children
+          record.children = children.ok ? kidRecords : children
         }
       } catch (e) {
         record.error = errorView(e)

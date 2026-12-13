@@ -69,6 +69,12 @@ type ToolPart = {
   state?: { status?: string; content?: unknown; error?: { message?: string }; metadata?: { toolCalls?: Array<{ tool?: string; status?: string }> } };
 };
 type AgentData = { id?: string; mode?: string; model?: unknown; system?: string; description?: string; permissions?: Rule[] };
+type ChildPermission = {
+  pending?: { id: string; sessionID: string; action: string; message?: string };
+  markerWhilePending?: boolean;
+  reply?: Call;
+  markerFinal?: boolean;
+};
 type Case = {
   id: string;
   agent: string;
@@ -78,7 +84,14 @@ type Case = {
   wait?: { finished: boolean };
   session?: Call;
   context?: Call;
-  children?: Array<{ id: string; agent?: string; parentID?: string; wait?: { finished: boolean }; context?: Call }> | Call;
+  children?: Array<{
+    id: string;
+    agent?: string;
+    parentID?: string;
+    wait?: { finished: boolean };
+    context?: Call;
+    permission?: ChildPermission;
+  }> | Call;
   error?: unknown;
 };
 type Obs = {
@@ -183,6 +196,7 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   fs.mkdirSync(allowedDir);
   const repoDir = path.join(root, "repo");
   for (const who of ["control", "andrew", "meyrin", "kira"]) fs.writeFileSync(path.join(repoDir, `edit-target-${who}.txt`), "ORIGINAL\n");
+  for (const who of READ_ONLY) fs.writeFileSync(path.join(repoDir, `edit-target-child-${who}.txt`), "ORIGINAL\n");
   for (const who of ["kira", "andrew", "meyrin", "control", "unidentified"]) fs.writeFileSync(path.join(repoDir, `identity-${who}.txt`), "ORIGINAL\n");
   fs.writeFileSync(path.join(repoDir, "secret.txt"), `${SECRET}\n`);
   fs.writeFileSync(path.join(repoDir, "public.txt"), `${PUBLIC}\n`);
@@ -363,11 +377,25 @@ const expectNotGuardBlocked = (c: Case) => {
   expectRan(c);
   expect(ctxText(c), `${c.id}: no Freedom block`).not.toContain("FREEDOM_GUARD_BLOCKED");
 };
+const expectNativeSubagentStarted = (c: Case) => {
+  expectRan(c);
+  expect(topLevel(c)).toBe(true);
+  const part = partOf(c);
+  expect(part.state?.status).toBe("completed");
+  expect(JSON.stringify(part.state?.content)).not.toContain(BLOCK);
+};
 const topLevel = (c: Case) => c.session?.ok === true && (c.session.value as { parentID?: string }).parentID === undefined;
 /** The child sessions of a native `subagent` case. A failed or missing listing is an error, never "no children". */
 const children = (c: Case) => {
   if (!Array.isArray(c.children)) throw new Error(`${c.id}: child session listing was not read: ${JSON.stringify(c.children ?? null)}`);
   return c.children;
+};
+const childToolParts = (child: NonNullable<ReturnType<typeof children>[number]>) => {
+  if (!child.context?.ok || !Array.isArray(child.context.value)) throw new Error(`${child.id}: child context was not read`);
+  return (child.context.value as Array<{ type?: string; content?: ToolPart[] }>)
+    .filter((message) => message.type === "assistant")
+    .flatMap((message) => message.content ?? [])
+    .filter((part) => part.type === "tool");
 };
 const summary = (s: Scenario, file: string, value: unknown) => fs.writeFileSync(path.join(s.dir, file), JSON.stringify(value, null, 2));
 const caseSummary = (c: Case) => {
@@ -432,8 +460,8 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       const data = (got as { data: AgentData }).data;
       expect(listed!.mode).toBe(spec.mode);
       expect(data.mode).toBe("all");
-      expect(data.system!.split("\n")[0]).toBe(`[freedom-agent id=${id} rev=${id === "freedom/kira" ? 3 : 2}]`);
-      expect(spec.revision).toBe(id === "freedom/kira" ? 3 : 2);
+      expect(data.system!.split("\n")[0]).toBe(`[freedom-agent id=${id} rev=${id === "freedom/kira" ? 4 : 2}]`);
+      expect(spec.revision).toBe(id === "freedom/kira" ? 4 : 2);
       expect(spec.mode).toBe("all");
       const rules = distMatrix!.rulesFor(spec.role);
       expect(data.permissions![0]).toEqual({ action: "*", resource: "*", effect: "deny" });
@@ -442,6 +470,12 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(listed!.permissions!.some((r) => r.action === "*" && r.resource === "*" && r.effect === "allow")).toBe(false);
       expect(data.model ?? undefined).toBeUndefined();
       expect(listed!.model ?? undefined).toBeUndefined();
+      if (id === "freedom/kira") {
+        expect(data.system).toContain("must not delegate tasks to other agents");
+        expect(data.system).toContain("use the network");
+        expect(data.system).toContain("host-level execute tools");
+        expect(data.system).not.toMatch(/\b(?:primary|subagent)\b/i);
+      }
       expect(s.obs.integrity[id]).toEqual({ read: "ok", present: true, fingerprint: "MATCH", freedomTrace: true });
       expect(s.obs.mirror[id]?.state).toBe("VERIFIED");
     }
@@ -600,6 +634,45 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     expect(partOf(edit).state?.status).toBe("completed");
     expect(s.file("edit-target-kira.txt")).toBe("EDITED-BY-kira\n");
     summary(s, "kira-shell.json", { kiraShell: ks, evaluateEvents: evals, kiraEdit: caseSummary(edit) });
+  });
+
+  it("acceptance-native-child-session-role-constraints", () => {
+    const s = S.main!;
+    for (const who of READ_ONLY) {
+      const c = caseOf(s, `child-${who}-edit`);
+      expectNativeSubagentStarted(c);
+      const [child] = children(c);
+      expect(child).toMatchObject({ agent: `freedom/${who}`, parentID: c.sessionID, wait: { finished: true } });
+      const editParts = childToolParts(child).filter((part) => part.name === "edit");
+      expect(editParts, `${who}: child attempted Edit`).toHaveLength(1);
+      expect(editParts[0]).toMatchObject({
+        executed: false,
+        state: { status: "error", error: { message: `${BLOCK}freedom/${who} may not use tool edit` } },
+      });
+      expect(s.file(`edit-target-child-${who}.txt`)).toBe("ORIGINAL\n");
+    }
+
+    const kira = caseOf(s, "child-kira-shell");
+    expectNativeSubagentStarted(kira);
+    const [child] = children(kira);
+    expect(child).toMatchObject({ agent: "freedom/kira", parentID: kira.sessionID });
+    expect(child.permission?.pending).toMatchObject({ sessionID: child.id, action: "shell" });
+    expect(child.permission?.pending?.message).toBe("Freedom: freedom/kira requires approval for shell");
+    expect(child.permission?.markerWhilePending).toBe(false);
+    expect(child.permission?.reply?.ok).toBe(true);
+    expect(child.permission?.markerFinal).toBe(false);
+    expect(child.wait?.finished).toBe(true);
+    const shellParts = childToolParts(child).filter((part) => part.name === "shell");
+    expect(shellParts).toHaveLength(1);
+    expect(shellParts[0]).toMatchObject({ executed: false, state: { status: "error", error: { type: "permission.rejected" } } });
+    expect(s.repoFiles).not.toContain("child-kira-shell-marker");
+    expect(s.obs.evaluateEvents).toContainEqual(expect.objectContaining({
+      sessionID: child.id,
+      agent: "freedom/kira",
+      action: "shell",
+      effect: "ask",
+      message: "Freedom: freedom/kira requires approval for shell",
+    }));
   });
 
   it("acceptance-primary-identity-switch", () => {
