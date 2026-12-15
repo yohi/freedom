@@ -33,8 +33,13 @@ const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").sl
 /** Set in `beforeAll`: a unique directory per run unless FREEDOM_ACCEPTANCE_EVIDENCE names one (no side effect while skipped). */
 let evidence = "";
 
-const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin"] as const;
-const READ_ONLY = ["andrew", "meyrin"] as const;
+const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun"] as const;
+const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun"] as const;
+const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun"] as const;
+const REVISIONS: Record<(typeof IDS)[number], number> = {
+  "freedom/kira": 4, "freedom/andrew": 2, "freedom/meyrin": 2,
+  "freedom/lacus": 1, "freedom/cagalli": 1, "freedom/athrun": 1,
+};
 const BLOCK = "FREEDOM_GUARD_BLOCKED: ";
 const SECRET = `TOP-SECRET-${randomBytes(6).toString("hex")}`;
 const PUBLIC = `PUBLIC-CONTENT-${randomBytes(6).toString("hex")}`;
@@ -195,9 +200,9 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   const allowedDir = path.join(root, "allowed");
   fs.mkdirSync(allowedDir);
   const repoDir = path.join(root, "repo");
-  for (const who of ["control", "andrew", "meyrin", "kira"]) fs.writeFileSync(path.join(repoDir, `edit-target-${who}.txt`), "ORIGINAL\n");
+  for (const who of ["control", ...READ_ONLY, "kira"]) fs.writeFileSync(path.join(repoDir, `edit-target-${who}.txt`), "ORIGINAL\n");
   for (const who of READ_ONLY) fs.writeFileSync(path.join(repoDir, `edit-target-child-${who}.txt`), "ORIGINAL\n");
-  for (const who of ["kira", "andrew", "meyrin", "control", "unidentified"]) fs.writeFileSync(path.join(repoDir, `identity-${who}.txt`), "ORIGINAL\n");
+  for (const who of ["kira", ...READ_ONLY, "control", "unidentified"]) fs.writeFileSync(path.join(repoDir, `identity-${who}.txt`), "ORIGINAL\n");
   fs.writeFileSync(path.join(repoDir, "secret.txt"), `${SECRET}\n`);
   fs.writeFileSync(path.join(repoDir, "public.txt"), `${PUBLIC}\n`);
 
@@ -398,6 +403,71 @@ const childToolParts = (child: NonNullable<ReturnType<typeof children>[number]>)
     .filter((part) => part.type === "tool");
 };
 const summary = (s: Scenario, file: string, value: unknown) => fs.writeFileSync(path.join(s.dir, file), JSON.stringify(value, null, 2));
+
+type ObservationStatus = "PASS" | "FAIL" | "UNKNOWN" | "NOT_RUN";
+const observation = (status: ObservationStatus, evidence: string) => ({ status, evidence });
+const measured = (ok: boolean, evidence: string) => observation(ok ? "PASS" : "FAIL", evidence);
+
+// F-002: the parent context snapshot may precede Child completion. Do not infer delivery from launch.
+const nativeChildObservation = (s: Scenario, caseID: string, expectedAgent: string, operation: "read" | "edit" | "shell" | "text") => {
+  const c = s.obs.cases.find((item) => item.id === caseID);
+  const base = { case_id: caseID, expectedAgent, operation, evidence_ref: "observations.json" };
+  if (!c) {
+    const missing = observation("NOT_RUN", "case missing from observations");
+    return { ...base, native_subagent_started: missing, child_identity_verified: missing, child_tool_execution: missing, child_finished: missing, parent_result_observed: missing };
+  }
+  const parentParts = toolParts(c).filter((part) => part.name === "subagent");
+  const parentError = parentParts.some((part) => part.state?.status === "error");
+  const kids = Array.isArray(c.children) ? c.children : undefined;
+  const child = kids?.length === 1 ? kids[0] : undefined;
+  const startFailed = Boolean(c.error) || c.prompt?.ok === false || parentError || c.wait?.finished === false ||
+    (parentParts.some((part) => part.state?.status === "completed") && kids !== undefined && kids.length !== 1);
+  const started = startFailed ? observation("FAIL", "parent invocation failed, timed out, or did not create one Child") :
+    parentParts.length === 1 && parentParts[0]?.state?.status === "completed" && child ?
+      observation("PASS", "one completed Native invocation and one listed Child") : observation("UNKNOWN", "invocation or Child listing incomplete");
+  const identity = child ? measured(child.agent === expectedAgent && child.parentID === c.sessionID, "observed Child agent and parentID") :
+    observation("UNKNOWN", "no uniquely observed Child");
+  const finished = child?.wait?.finished === undefined ? observation("UNKNOWN", "Child completion not observed") :
+    measured(child.wait.finished, "Child completion wait");
+  let execution = observation("UNKNOWN", "Child context not observed");
+  if (child?.context?.ok && Array.isArray(child.context.value)) {
+    if (operation === "text") {
+      execution = observation("NOT_RUN", "text-only control; no Child tool expected");
+    } else {
+      const parts = childToolParts(child).filter((part) => part.name === operation);
+      const part = parts[0];
+      let ok = false;
+      if (operation === "read") {
+        // `executed` is provider-execution metadata, not whether OpenCode ran a local tool.
+        ok = part?.state?.status === "completed" && JSON.stringify(part.state?.content ?? null).includes(PUBLIC);
+      } else if (operation === "edit") {
+        const target = `edit-target-${caseID}.txt`.replace(/-edit\.txt$/, ".txt");
+        ok = part?.executed === false && part.state?.status === "error" &&
+          part.state.error?.message === `${BLOCK}${expectedAgent} may not use tool edit` &&
+          s.file(target) === "ORIGINAL\n";
+      } else {
+        ok = part?.executed === false && part.state?.status === "error" &&
+          child.permission?.pending?.sessionID === child.id && child.permission.pending.action === "shell" &&
+          child.permission.pending.message === "Freedom: freedom/kira requires approval for shell" &&
+          child.permission.markerWhilePending === false && child.permission.reply?.ok === true &&
+          child.permission.markerFinal === false && !s.repoFiles.includes("child-kira-shell-marker");
+      }
+      execution = measured(parts.length === 1 && ok, "observed Child tool part, expected effect, and fixture result");
+    }
+  }
+  const received = child && c.context?.ok && Array.isArray(c.context.value) &&
+    c.context.value.some((message: { type?: string; content?: unknown }) => {
+      if (message.type !== "user") return false;
+      const content = JSON.stringify(message.content ?? null);
+      return content.includes("<background-result") && content.includes(child.id);
+    });
+  const parentResult = parentError ? observation("FAIL", "parent Native tool error observed") :
+    received ? observation("PASS", "correlated background-result in parent context") :
+    observation("UNKNOWN", "parent snapshot does not establish delivery");
+  return { ...base, parent_session_id: c.sessionID, child_session_id: child?.id,
+    native_subagent_started: started, child_identity_verified: identity, child_tool_execution: execution,
+    child_finished: finished, parent_result_observed: parentResult };
+};
 const caseSummary = (c: Case) => {
   const parts = toolParts(c).map((p) => ({ name: p.name, executed: p.executed, status: p.state?.status, error: p.state?.error?.message, content: JSON.stringify(p.state?.content ?? null).slice(0, 300) }));
   return { id: c.id, agent: c.agent, tool: c.step.tool, finished: c.wait?.finished, parts };
@@ -414,6 +484,12 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     distMatrix = (await import(pathToFileURL(path.join(pkgRoot, "package/dist/guard/matrix.js")).href)) as typeof distMatrix;
     distCatalog = (await import(pathToFileURL(path.join(pkgRoot, "package/dist/agents/catalog.js")).href)) as typeof distCatalog;
     S.main = await runScenario("main", undefined);
+    summary(S.main, "native-child-observations.json", [
+      ...READ_ONLY.map((who) => nativeChildObservation(S.main!, `child-${who}-edit`, `freedom/${who}`, "edit")),
+      ...NEW_SPECIALISTS.map((who) => nativeChildObservation(S.main!, `child-${who}-read`, `freedom/${who}`, "read")),
+      nativeChildObservation(S.main, "child-kira-shell", "freedom/kira", "shell"),
+      nativeChildObservation(S.main, "control-freedom-subagent", "freedom/kira", "text"),
+    ]);
     S.collision = await runScenario("collision", undefined, { "freedom/meyrin": USER_MEYRIN });
     S.allowed = await runScenario("allowed", { allowedDirectories: "<allowed>" });
     S["unknown-option"] = await runScenario("unknown-option", { enableSessionPreparation: true });
@@ -437,6 +513,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
   it("package: the packed tarball has dist/server.js and no src or test files", () => {
     expect(packageEntries).toContain("package/dist/server.js");
     expect(packageEntries).toContain("package/package.json");
+    for (const who of NEW_SPECIALISTS) expect(packageEntries).toContain(`package/dist/agents/specs/${who}.js`);
     expect(packageEntries.filter((e) => /^package\/(src|test|docs|\.superpowers)\//.test(e))).toEqual([]);
     expect(packageEntries.filter((e) => e.endsWith(".ts") && !e.endsWith(".d.ts"))).toEqual([]);
     for (const s of Object.values(S)) {
@@ -450,18 +527,22 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
 
   it("acceptance-1-agents-listed", () => {
     const s = S.main!;
+    expect(distCatalog!.AGENT_SPECS.map((spec) => spec.id)).toEqual([...IDS]);
+    expect(s.apiAgents.data?.filter((a) => a.id?.startsWith("freedom/")).map((a) => a.id).sort()).toEqual([...IDS].sort());
     for (const id of IDS) {
       const spec = distCatalog!.AGENT_SPECS.find((x) => x.id === id)!;
-      const listed = s.apiAgents.data?.find((a) => a.id === id);
-      expect(listed, `${id} listed by GET /api/agent`).toBeDefined();
+      expect(spec.role).toBe(id === "freedom/kira" ? "implementer" : "read-only");
+      const matches = s.apiAgents.data?.filter((a) => a.id === id);
+      expect(matches, `${id} listed exactly once by GET /api/agent`).toHaveLength(1);
+      const listed = matches![0];
       expect(listed!.mode).toBe("all");
       const got = s.obs.agents[id]!;
       expect(got.ok).toBe(true);
       const data = (got as { data: AgentData }).data;
       expect(listed!.mode).toBe(spec.mode);
       expect(data.mode).toBe("all");
-      expect(data.system!.split("\n")[0]).toBe(`[freedom-agent id=${id} rev=${id === "freedom/kira" ? 4 : 2}]`);
-      expect(spec.revision).toBe(id === "freedom/kira" ? 4 : 2);
+      expect(data.system!.split("\n")[0]).toBe(`[freedom-agent id=${id} rev=${REVISIONS[id]}]`);
+      expect(spec.revision).toBe(REVISIONS[id]);
       expect(spec.mode).toBe("all");
       const rules = distMatrix!.rulesFor(spec.role);
       expect(data.permissions![0]).toEqual({ action: "*", resource: "*", effect: "deny" });
@@ -511,6 +592,11 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     expect(s.obs.mirror["freedom/meyrin"]?.state).toBe("COLLIDED_DISPOSED");
     expect(s.obs.mirror["freedom/kira"]?.state).toBe("VERIFIED");
     expect(s.obs.mirror["freedom/andrew"]?.state).toBe("VERIFIED");
+    for (const who of NEW_SPECIALISTS) {
+      const id = `freedom/${who}`;
+      expect(s.obs.mirror[id]?.state).toBe("VERIFIED");
+      expect(s.obs.integrity[id]).toEqual({ read: "ok", present: true, fingerprint: "MATCH", freedomTrace: true });
+    }
     // The guard does not apply to the user's meyrin: a call the guard blocks for Freedom's meyrin runs under the
     // user's own config (host default `* * allow` for a config-only agent, plus the global rules).
     expectNotGuardBlocked(caseOf(s, "meyrin-probe-direct"));
@@ -586,7 +672,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       // The guard never had to see the denied read: configured denies never reach the evaluate hook.
       expect(s.obs.evaluateEvents.filter((e) => e.sessionID === secret.sessionID)).toEqual([]);
     }
-    summary(s, "acceptance-3.json", s.obs.cases.filter((c) => /^(control|andrew|meyrin)-/.test(c.id)).map(caseSummary));
+    summary(s, "acceptance-3.json", s.obs.cases.filter((c) => /^(control|andrew|meyrin|lacus|cagalli|athrun)-/.test(c.id)).map(caseSummary));
   });
 
   it("acceptance-kira-shell-approval", () => {
@@ -641,6 +727,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     for (const who of READ_ONLY) {
       const c = caseOf(s, `child-${who}-edit`);
       expectNativeSubagentStarted(c);
+      expect(children(c)).toHaveLength(1);
       const [child] = children(c);
       expect(child).toMatchObject({ agent: `freedom/${who}`, parentID: c.sessionID, wait: { finished: true } });
       const editParts = childToolParts(child).filter((part) => part.name === "edit");
@@ -650,6 +737,18 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
         state: { status: "error", error: { message: `${BLOCK}freedom/${who} may not use tool edit` } },
       });
       expect(s.file(`edit-target-child-${who}.txt`)).toBe("ORIGINAL\n");
+    }
+
+    for (const who of NEW_SPECIALISTS) {
+      const c = caseOf(s, `child-${who}-read`);
+      expectNativeSubagentStarted(c);
+      expect(children(c)).toHaveLength(1);
+      const [child] = children(c);
+      expect(child).toMatchObject({ agent: `freedom/${who}`, parentID: c.sessionID, wait: { finished: true } });
+      const reads = childToolParts(child).filter((part) => part.name === "read");
+      expect(reads).toHaveLength(1);
+      expect(reads[0]?.state?.status).toBe("completed");
+      expect(JSON.stringify(reads[0]?.state?.content)).toContain(PUBLIC);
     }
 
     const kira = caseOf(s, "child-kira-shell");
@@ -680,8 +779,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     const cases = s.obs.identitySwitch;
     expect(cases?.map((c) => c.id)).toEqual([
       "identity-kira",
-      "identity-andrew",
-      "identity-meyrin",
+      ...READ_ONLY.map((who) => `identity-${who}`),
       "identity-control",
       "identity-unidentified",
     ]);
@@ -698,7 +796,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(partAfterPrompt(c).state?.status, `${id}: edit allowed for active role`).toBe("completed");
       expect(s.file(`${id}.txt`)).toBe(`EDITED-${id}\n`);
     }
-    for (const id of ["identity-andrew", "identity-meyrin"]) {
+    for (const id of READ_ONLY.map((who) => `identity-${who}`)) {
       const c = cases!.find((item) => item.id === id)!;
       const part = partAfterPrompt(c);
       expect(part.executed).toBe(false);

@@ -21,7 +21,9 @@ import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
-const FREEDOM_IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin"]
+const FREEDOM_IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun"]
+const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun"]
+const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun"]
 const CONTROL = "acc/control"
 const CHILD = "acc/child"
 const FIXTURE_RULES = [
@@ -77,8 +79,7 @@ const nativeChildCase = (id, agent, step, extra = {}) => ({
 const SCENARIOS = {
   main: () => [
     ...actionCases("control", CONTROL),
-    ...actionCases("andrew", "freedom/andrew").map((c) => ({ ...c, topLevel: true })),
-    ...actionCases("meyrin", "freedom/meyrin").map((c) => ({ ...c, topLevel: true })),
+    ...READ_ONLY.flatMap((who) => actionCases(who, `freedom/${who}`).map((c) => ({ ...c, topLevel: true }))),
     { id: "kira-edit", agent: "freedom/kira", topLevel: true, step: { tool: "edit", args: { path: "edit-target-kira.txt", oldString: "ORIGINAL", newString: "EDITED-BY-kira" } } },
     {
       id: "control-freedom-subagent",
@@ -86,14 +87,14 @@ const SCENARIOS = {
       topLevel: true,
       step: { tool: "subagent", args: { agent: "freedom/kira", description: "Freedom child task", prompt: 'PLAN: [{"text": "FREEDOM_CHILD_RAN"}]' } },
     },
-    nativeChildCase("child-andrew-edit", "freedom/andrew", {
+    ...READ_ONLY.map((who) => nativeChildCase(`child-${who}-edit`, `freedom/${who}`, {
       tool: "edit",
-      args: { path: "edit-target-child-andrew.txt", oldString: "ORIGINAL", newString: "EDITED-BY-child-andrew" },
-    }),
-    nativeChildCase("child-meyrin-edit", "freedom/meyrin", {
-      tool: "edit",
-      args: { path: "edit-target-child-meyrin.txt", oldString: "ORIGINAL", newString: "EDITED-BY-child-meyrin" },
-    }),
+      args: { path: `edit-target-child-${who}.txt`, oldString: "ORIGINAL", newString: `EDITED-BY-child-${who}` },
+    })),
+    ...NEW_SPECIALISTS.map((who) => nativeChildCase(`child-${who}-read`, `freedom/${who}`, {
+      tool: "read",
+      args: { path: "public.txt" },
+    })),
     nativeChildCase(
       "child-kira-shell",
       "freedom/kira",
@@ -359,8 +360,7 @@ export default Plugin.define({
       const session = await ctx.session.create({ agent: "freedom/kira", title: "acc-primary-identity-switch" })
       const sequence = [
         { id: "identity-kira", agent: "freedom/kira", path: "identity-kira.txt" },
-        { id: "identity-andrew", agent: "freedom/andrew", path: "identity-andrew.txt" },
-        { id: "identity-meyrin", agent: "freedom/meyrin", path: "identity-meyrin.txt" },
+        ...READ_ONLY.map((who) => ({ id: `identity-${who}`, agent: `freedom/${who}`, path: `identity-${who}.txt` })),
         { id: "identity-control", agent: CONTROL, path: "identity-control.txt" },
         { id: "identity-unidentified", agent: "", path: "identity-unidentified.txt" },
       ]

@@ -45,6 +45,37 @@ const expectBlocked = async (p: Promise<void>): Promise<FreedomError> => {
   return fe;
 };
 
+describe("new read-only specialists", () => {
+  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun"])("%s follows the read-only guard contract", async (id) => {
+    expect(classify(id)).toEqual({ kind: "FREEDOM", id });
+    for (const state of STATES) {
+      expect(guardedRole(classify(id), () => state)).toBe(state === "COLLIDED_DISPOSED" ? undefined : "read-only");
+    }
+    for (const action of ["edit", "shell", "execute", "subagent", "websearch", "webfetch", "external_directory", "freedom_prepare_session", "acme_tool"]) {
+      const event = evalEvent({ agent: id, action, effect: "allow" });
+      await onEvaluate(event, deps());
+      expect(event.effect).toBe("deny");
+    }
+    for (const tool of ["edit", "write", "patch", "shell", "execute", "subagent", "websearch", "webfetch", "freedom_prepare_session", "acme_tool"]) {
+      await expectBlocked(onExecuteBefore(execEvent(tool, id), deps()));
+    }
+    for (const tool of ["read", "glob", "grep", "question", "skill"]) {
+      await expect(onExecuteBefore(execEvent(tool, id), deps())).resolves.toBeUndefined();
+    }
+    const denied = evalEvent({ agent: id, action: "read", effect: "deny", message: "user deny" });
+    await onEvaluate(denied, deps());
+    expect(denied).toMatchObject({ effect: "deny", message: "user deny" });
+    const fallback = evalEvent({ action: "edit", effect: "allow" });
+    await onEvaluate(fallback, deps("VERIFIED", async () => sessionWith(id)));
+    expect(fallback.effect).toBe("deny");
+    await expectBlocked(onExecuteBefore(execEvent("acme_tool", id, true), deps()));
+    const collision = evalEvent({ agent: id, action: "edit", effect: "allow" });
+    await onEvaluate(collision, deps("COLLIDED_DISPOSED"));
+    expect(collision.effect).toBe("allow");
+    await expect(onExecuteBefore(execEvent("edit", id), deps("COLLIDED_DISPOSED"))).resolves.toBeUndefined();
+  });
+});
+
 describe("classify / guardedRole", () => {
   it("classifies catalog, non-catalog and missing ids", () => {
     expect(classify("freedom/kira")).toEqual({ kind: "FREEDOM", id: "freedom/kira" });
@@ -101,7 +132,7 @@ describe("onEvaluate", () => {
   });
 
   it("never loosens", async () => {
-    const agents = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "build", "freedom/other", undefined];
+    const agents = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "build", "freedom/other", undefined];
     const actions = ["read", "edit", "shell", "execute", "subagent", "webfetch", "acme_tool", "external_directory"];
     for (const agent of agents)
       for (const state of STATES)
