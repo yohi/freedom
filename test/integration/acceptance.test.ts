@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startHost } from "./harness/start.js";
 import { judgeRfCase, type RfJudgeInput, type RfJudgeResult, type RfVia, type RfVerdict } from "./rf-judge.js";
+import { readResearchObservations } from "./research-observations.js";
 
 const ENABLED = process.env.FREEDOM_INTEGRATION === "1";
 /** FREEDOM_ACCEPTANCE_ONLY=research,research-ask runs only the named scenarios (use with `-t research`). Unset = all. */
@@ -634,46 +635,6 @@ interface RfSpec {
 }
 type RfResult = RfJudgeResult;
 
-function correlateResearchObservations(s: Scenario): {
-  evaluations: Obs["evaluateEvents"];
-  decisions: Array<Record<string, unknown>>;
-} {
-  const evaluations: Obs["evaluateEvents"] = [];
-  const decisions: Array<Record<string, unknown>> = [];
-  let trace = "";
-  try {
-    trace = fs.readFileSync(path.join(s.root, "rf-observations.jsonl"), "utf8");
-  } catch {
-    return { evaluations, decisions };
-  }
-  for (const line of trace.split("\n")) {
-    if (line === "") continue;
-    try {
-      const record = JSON.parse(line) as {
-        correlationID?: unknown;
-        event?: unknown;
-        decision?: unknown;
-      };
-      if (
-        typeof record.correlationID !== "string" || !/^evaluate-\d+$/.test(record.correlationID) ||
-        typeof record.event !== "object" || record.event === null ||
-        typeof record.decision !== "object" || record.decision === null
-      ) continue;
-      evaluations.push({
-        ...(record.event as Obs["evaluateEvents"][number]),
-        correlationID: record.correlationID,
-      });
-      decisions.push({
-        ...(record.decision as Record<string, unknown>),
-        correlationID: record.correlationID,
-      });
-    } catch {
-      // An absent or malformed paired record cannot establish a correlation.
-    }
-  }
-  return { evaluations, decisions };
-}
-
 function rfJudge(s: Scenario, spec: RfSpec, pathOk: boolean): RfResult {
   const c = s.obs.cases.find((x) => x.id === spec.id);
   if (c === undefined) {
@@ -694,9 +655,9 @@ function rfJudge(s: Scenario, spec: RfSpec, pathOk: boolean): RfResult {
       (c.sessionPermissionsReadback as Rule[]).some((r) =>
         r.action === "webfetch" && r.resource === "*" && r.effect === "allow",
       ));
-  const correlated = correlateResearchObservations(s);
+  const correlated = readResearchObservations(s.root, s.dir);
   const caseToken = /\/c-([A-Za-z0-9]+)\//.exec(c.url ?? "")?.[1];
-  const caseCorrelationID = correlated.evaluations.find((event) =>
+  const caseCorrelationID = correlated.evaluations?.find((event) =>
     event.sessionID === c.sessionID && event.action === "webfetch" &&
     (event.resources ?? []).some((resource) => {
       if (caseToken === undefined || !resource.includes(`c-${caseToken}`)) return false;
