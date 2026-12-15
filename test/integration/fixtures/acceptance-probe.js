@@ -21,9 +21,9 @@ import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
-const FREEDOM_IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun"]
-const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun"]
-const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun"]
+const FREEDOM_IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"]
+const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun", "mu", "erica"]
+const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun", "mu", "erica"]
 const CONTROL = "acc/control"
 const CHILD = "acc/child"
 const FIXTURE_RULES = [

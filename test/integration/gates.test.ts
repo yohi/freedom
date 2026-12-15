@@ -274,7 +274,7 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
     });
 
     it("evidence: every non-colliding Freedom agent is VERIFIED (full-system fingerprint matches at runtime)", () => {
-      for (const id of ["freedom/kira", "freedom/andrew", "freedom/lacus", "freedom/cagalli", "freedom/athrun"]) {
+      for (const id of ["freedom/kira", "freedom/andrew", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"]) {
         expect(obs.g2.statusSettled[id]?.state).toBe("VERIFIED");
       }
     });

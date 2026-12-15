@@ -248,6 +248,22 @@ describe("plugin entry", () => {
     spy.mockRestore();
   });
 
+  it("Mu registration failure withdraws six prior agents before guard", async () => {
+    const spy = quiet();
+    const { ctx, calls, disposed, order, disposeCalls } = makeCtx({}, { agentTransform: 7, agentDisposeDelay: 3 });
+    const cleanup = await setup(ctx);
+    expect(calls.agentTransform).toBe(7);
+    expect(disposed).toEqual([...AGENTS.slice(0, 6), ...GUARD]);
+    expect(disposeCalls["agent#7"]).toBeUndefined();
+    expect(disposeCalls["agent#8"]).toBeUndefined();
+    const lastAgent = Math.max(...AGENTS.slice(0, 6).map((a) => indexOf(order, `dispose:${a}`)));
+    for (const g of GUARD) expect(indexOf(order, `dispose:${g}`)).toBeGreaterThan(lastAgent);
+    expect(logged(spy)).toContain("[freedom] setup failed, nothing registered: agent registration failed for freedom/mu");
+    await cleanup();
+    expect(Object.values(disposeCalls).every((n) => n === 1)).toBe(true);
+    spy.mockRestore();
+  });
+
   it("unconfirmed Athrun withdrawal leaves guard installed and is never retried", async () => {
     const spy = quiet();
     const { ctx, disposed, disposeCalls } = makeCtx({}, { agentDispose: [6] });
@@ -258,6 +274,20 @@ describe("plugin entry", () => {
     expect(logged(spy).some((l) => l.includes("freedom/athrun") && l.includes("guard stays"))).toBe(true);
     await cleanup();
     expect(disposeCalls["agent#6"]).toBe(1);
+    for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
+    spy.mockRestore();
+  });
+
+  it("unconfirmed Erica withdrawal leaves guard installed and is never retried", async () => {
+    const spy = quiet();
+    const { ctx, disposed, disposeCalls } = makeCtx({}, { agentDispose: [8] });
+    const cleanup = await setup(ctx);
+    await cleanup();
+    expect(disposed).toEqual(AGENTS.filter((a) => a !== "agent#8"));
+    for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
+    expect(logged(spy).some((l) => l.includes("freedom/erica") && l.includes("guard stays"))).toBe(true);
+    await cleanup();
+    expect(disposeCalls["agent#8"]).toBe(1);
     for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
     spy.mockRestore();
   });

@@ -46,7 +46,7 @@ const expectBlocked = async (p: Promise<void>): Promise<FreedomError> => {
 };
 
 describe("new read-only specialists", () => {
-  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun"])("%s follows the read-only guard contract", async (id) => {
+  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"])("%s follows the read-only guard contract", async (id) => {
     expect(classify(id)).toEqual({ kind: "FREEDOM", id });
     for (const state of STATES) {
       expect(guardedRole(classify(id), () => state)).toBe(state === "COLLIDED_DISPOSED" ? undefined : "read-only");
@@ -132,7 +132,7 @@ describe("onEvaluate", () => {
   });
 
   it("never loosens", async () => {
-    const agents = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "build", "freedom/other", undefined];
+    const agents = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica", "build", "freedom/other", undefined];
     const actions = ["read", "edit", "shell", "execute", "subagent", "webfetch", "acme_tool", "external_directory"];
     for (const agent of agents)
       for (const state of STATES)
