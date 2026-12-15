@@ -113,7 +113,7 @@ Return conclusions, source references, applicable versions, comparisons, and unr
 | AC-06 | 新規IDごとの衝突Unitでユーザー定義保護、既存Meyrin G2の実証保持、非衝突7 Agent VERIFIED/MATCH、失敗時の撤去順と残留Guard保持 |
 | AC-07 | Mu/Erica各Primary read/deny、Native Child read/deny、親ID・Child Identity・完了、同一Session切替。F-002の個別観測を記録 |
 | AC-08 | 既存6 Spec・Matrix・Guard・Registry・Integrity・Native・Server・依存・旧設計計画のバイト不変。既存回帰成功 |
-| AC-09 | 公式Unit、Typecheck、Build、Integration（実行・非skip）、Package検証。8 Specのjs/d.tsが成果物に含まれ許可表・metadata適合 |
+| AC-09 | 公式Unit、Typecheck、Build、Integration（実行・非skip）、Package検証。許可表・metadata適合。F-003として公式Release検証成功後の最終 `release-artifacts/freedom.tgz` を読み取り専用で確認し、8 Specのjs/d.ts計16ファイルの存在と最終Artifact SHA-256を記録。Integration用pack・単独packの成功とは区別 |
 | AC-10 | G1/G2既存契約保持、G3 FAIL/HOLD、G3_CONFIRMED=false、Session Preparation/Handoff HOLD、Task 8未実装、Tool未登録 |
 
 AC-01/03/05/06はUnit成功だけをHost受入と同一視しない。各ACの静的・Unit・Runtime成分を報告し、一部未実施ならPARTIAL/BLOCKEDとする。AC-07における各Native Childケースの起動、identity、期待Tool結果、完了は必須。親結果受領はF-002の補足観測で、未観測だけをAC-07 FAILにしない。実際の契約失敗はUNKNOWNへ置換しない。既存の `native-child-observations.json` を使用し、追加Host APIは不要。
@@ -121,9 +121,9 @@ AC-01/03/05/06はUnit成功だけをHost受入と同一視しない。各ACの�
 ## 6. 検証・運用制約
 
 - 固定Baselineを起点とする。Bun 1.4.5（既存CI）、TypeScript 7.0.2、Vitest 5.1.2、@types/node 26.6.12、@opencode/plugin 2.5.1。OpenCode Host v2.5.1固定tarball SHA256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def`。依存追加・upgradeなし。
-- F-001: 専用worktree等の使い捨て作業領域で、dist、release-artifacts/freedom.tgz、pack、Evidence、Runtime run rootの実パス・所有範囲を事前および実行直前に確認。既存成果物や共有/symlink出力先への書込み禁止。今回所有の生成物のみ再Build/pack可。
+- F-001: 専用worktree等の使い捨て作業領域で、dist、release-artifacts/freedom.tgz、pack、Evidence、Runtime run rootの実パス・所有範囲を事前および実行直前に確認。既存成果物や共有/symlink出力先への書込み禁止。今回所有の生成物のみ再Build/pack可。Host Artifact Cacheも対象とし、専用・非共有・非symlinkの今回所有領域（HOME外、現在の実行UID所有、group/other書込み不可）に `FREEDOM_HOST_CACHE` と `TMPDIR` を絶対パスで明示設定する。信頼済みの固定Host tarballを準備段階で `$FREEDOM_HOST_CACHE/v2.5.1/opencode-linux-x64.tar.gz` に配置し、固定SHA-256を事前・実行直前に照合する。既存共有Cacheを変更せず、Runtime中の予期しない外部取得を禁止する。Cache不足・破損・隔離条件不足は該当Runtime検証をBLOCKEDとし、他の安全な独立作業を継続できる。既存Harness/fetch-host.shは変更しない。
 - F-002: `native_subagent_started`、`child_identity_verified`、`child_tool_execution`、`child_finished`、`parent_result_observed`を独立評価。観測元、case ID、親/子Session IDを保持。親context snapshotがChild完了前の場合、受領はUNKNOWNとなり得る。
-- Runtimeは安全な既存隔離環境または別承認の既存CIを利用。実Credential・実データ・通常Host Socketを共有しない。Mockのみ、不要な外部通信を禁止。`env -i`、HOME/XDG、loopbackだけでOS/network隔離を証明しない。Host取得の必要なネットワークは信頼された準備段階で固定ハッシュ検証、Runtime中はMock以外への外部APIアクセスを制限する。AI Hulud調査中の環境・キャッシュを無条件に信頼しない。
+- Runtimeは安全な既存隔離環境または別承認の既存CIを利用。実Credential・実データ・通常Host Socketを共有しない。Mockのみ、不要な外部通信を禁止。`env -i`、HOME/XDG、loopbackだけでOS/network隔離を証明しない。Host取得の必要なネットワークは別途許可された信頼済み準備段階に限定し、F-001の専用Cacheへ固定ハッシュで検証済みのtarballを配置する。Runtimeでは隔離領域内のHost API・Mock等に必要なloopback通信のみを許可し、Cache欠損・破損時に既存fetch-host.shが試みる再取得も外部通信の隔離により実行できないことを確認する。AI Hulud調査中の環境・キャッシュを無条件に信頼しない。
 - 隔離条件不足なら該当検証のみBLOCKED、安全な独立作業を進める。過去のv0.3.0 CIを今回の成功証拠にしない。CI利用のPush/PRは別承認。実LLM評価は必須受入外、実利用段階の任意観測。
 
 ## 7. 完了・停止境界

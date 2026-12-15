@@ -59,13 +59,46 @@
 
 - [ ] **P1: Identityと作業領域を確立**
 
-`git rev-parse HEAD`、`git status --short`、`git worktree list`、Credentialを表示しない方法でのorigin URL確認でRepository・開始HEAD・既存変更・worktreeを確認。基準HEADを親に持つ文書専用Commitがある場合は、上記2文書のみの承認済み変更であることを確認し、そのHEADを実装起点としてOwner承認で固定する。その他の差分や競合があれば勝手にrebase/resetしない。設計・計画の実パスとハッシュを記録する。
+`git rev-parse HEAD`、`git status --short`、`git worktree list`、Credentialを表示しない方法でのorigin URL確認でRepository・開始HEAD・既存変更・worktreeを確認。基準HEADから連なる文書専用Commit（承認済み限定補正を含む）がある場合は、基準HEADとの差分が上記2文書のみの承認済み変更であることを確認し、そのHEADを実装起点としてOwner承認で固定する。その他の差分や競合があれば勝手にrebase/resetしない。設計・計画の実パスとハッシュを記録する。
 
 既存の安全な隔離worktreeを優先し、なければ承認された範囲で専用worktreeを作成。既存branchを上書きしない。推奨ブランチ名 `feature/agent-library-expansion-ii`、既存使用時は一意なローカル名。既存ホスト・checkoutを停止/削除しない。`dist/`、`release-artifacts/`、pack/Evidence/Runtime rootの実パス・所有・symlink・共有有無を確認。F-001に従い既存成果物を保護し、専用の空または今回生成済み出力先だけ使用。`dist/`が専用空ディレクトリである場合はBuild可能。
+
+F-001の所有境界をHost Cacheと一時領域にも適用する。承認済みの安全な一時領域の親（HOME外、実パス確認済み、他の利用者による置換ができない領域。例: 安全性を確認した `/tmp`）に、今回専用rootを一意に作る。以下はその親が `/tmp` の場合の例。開始前に絶対パス・実パス・所有UID・非symlink・非共有を確認し、既存rootを流用しない。
+
+```sh
+umask 077
+RUN_OWNED_ROOT=$(mktemp -d /tmp/freedom-expansion-ii-run.XXXXXX)
+export TMPDIR="$RUN_OWNED_ROOT/tmp"
+export FREEDOM_HOST_CACHE="$RUN_OWNED_ROOT/host-cache"
+mkdir -m 0700 -- "$TMPDIR" "$FREEDOM_HOST_CACHE"
+mkdir -m 0700 -- "$FREEDOM_HOST_CACHE/v2.5.1"
+```
+
+root、TMPDIR、Cache/version directoryは実行UID所有でgroup/other書込み不可、HOME外の実パスにあり、共有・symlink・既存成果物への参照を含まないことを確認する。`FREEDOM_HOST_CACHE` と `TMPDIR` は以降の検証プロセスへ明示的に引き継ぐ（別shell/CIでも同一実行の専用領域を明示）。pack、Evidence、run root、`mktemp` の出力は今回所有の領域に限定する。既存共有Cache・他Taskの一時領域への書込み、修復、削除は禁止。
 
 - [ ] **P2: 依存と安全性を確認**
 
 `bun --version`、package.json、bun.lock、既存依存・Bun/Vitestの実体を確認。pinはGlobal Constraintsどおり。Bun差異（例: 前回Owner 1.4.2）は記録し、勝手にupgradeしない。必要な依存が不足した場合、信頼済みキャッシュで対応オプションを確認した上で `bun install --offline --frozen-lockfile --ignore-scripts` を専用worktree内で実施できる。キャッシュ未確認、オンライン取得、install scriptの実行が必要ならOwner判断。固定lockfileや通常環境を変更しない。オプションだけで汚染依存から安全とはみなさない。
+
+Runtimeを予定する場合、P1で作成した専用Cacheへ、信頼済みの固定Host tarballを準備段階でコピーする。既存共有Cacheを取得元として読む場合も出所・安全性を確認し、元ファイルを書き換えない。取得が必要なら別途許可された信頼済み準備段階に限定し、Runtimeでの取得・修復に委ねない。`TRUSTED_HOST_TARBALL` は確認済みの元tarballの絶対パスを指すものとし、通常ファイル（symlink不可）であること、次のコピー先が今回所有の未使用pathであることを確認してから実行する。
+
+```sh
+(
+  set -eu
+  : "${TRUSTED_HOST_TARBALL:?set the verified source tarball path}"
+  : "${FREEDOM_HOST_CACHE:?set the dedicated cache path}"
+  test -f "$TRUSTED_HOST_TARBALL"
+  test ! -L "$TRUSTED_HOST_TARBALL"
+  host_tarball="$FREEDOM_HOST_CACHE/v2.5.1/opencode-linux-x64.tar.gz"
+  test ! -e "$host_tarball"
+  test ! -L "$host_tarball"
+  cp -- "$TRUSTED_HOST_TARBALL" "$host_tarball"
+  chmod 0600 -- "$host_tarball"
+  printf '%s  %s\n' '44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def' "$host_tarball" | sha256sum -c -
+)
+```
+
+準備コマンドの成功・固定SHA-256・所有境界を記録する。コピー元の信頼性や隔離条件はハッシュ一致だけでは証明されない。Cache不足、破損、専用領域の不成立、Runtime中の外部取得遮断を確認できない場合は該当Runtime検証をBLOCKEDにし、既存共有Cacheへのfallbackや無断再取得を行わない。他の安全な独立作業は継続できる。既存Harness/fetch-host.shは変更しない。
 
 安全な場合に `bun run test` をBaselineとして1回実行。期待239/239（同じ基準の実測が既にあるなら再実行不要）。Baseline失敗は新規AgentのREDとは区別。実行条件不足ならNOT_RUN/BLOCKEDを記録し、静的作業を継続。
 
@@ -198,29 +231,66 @@ git diff --cached --check
 
 新規untracked 2 Specも含めFile Map内か確認。`git diff`がuntrackedを表示しないことに注意。保護対象はGit blob / hash比較で不変確認、旧文書・依存・Workflow不変。必要時は今回対象pathのみstageし、未承認ファイルを含めない。
 
-Runtime隔離が成立する場合は次Step一括検証でBuild/packされるため、独立Build/packの重複は不要。RuntimeがBLOCKEDの場合のみ、安全な独立Build/packを行う。実行直前F-001を再確認し、`bun run typecheck`（Task 1以降にTS変更があるため）、`bun run build`、専用出力先 `bun pm pack --destination "$PACK_DIR"`、`tar -tzf` で既存allowlistとpackage metadata（name/version/private/license/registry/peer）、8 Specのjs/d.ts、`dist/server.js`を確認する。`PACK_DIR`は今回専用の`mktemp -d`、tarballが1個であることを確認。`release-artifacts/freedom.tgz`に書き込まない。検証スクリプトのmetadata判定とallowlistを根拠にする。単独pack PASSは一括検証PASSではない。
+Runtime隔離が成立する場合は次Step一括検証でBuild/packされるため、独立Build/packの重複は不要。RuntimeがBLOCKEDの場合のみ、安全な独立Build/packを行う。実行直前F-001を再確認し、`bun run typecheck`（Task 1以降にTS変更があるため）、`bun run build`、専用出力先 `bun pm pack --destination "$PACK_DIR"`、`tar -tzf` で既存allowlistとpackage metadata（name/version/private/license/registry/peer）、8 Specのjs/d.ts、`dist/server.js`を確認する。`PACK_DIR`はP1の今回所有 `TMPDIR` 配下の専用 `mktemp -d`、tarballが1個であることを確認。`release-artifacts/freedom.tgz`に書き込まない。検証スクリプトのmetadata判定とallowlistを根拠にする。単独pack PASSは一括検証PASSではない。
 
 - [ ] **S4: 公式Runtime・Release回帰（安全条件が成立する場合のみ）**
 
-承認済みの既存隔離環境を用意し、Host tarballのSHA256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def`、Host v2.5.1、既存Mock、実Credential・実データ・通常Socket非共有、Runtime外部API制限を確認する。信頼済みキャッシュまたは承認済み準備段階の取得だけ使用。`env -i`/HOME/XDG/loopbackだけを完全な隔離と主張しない。AI Hulud調査中の不明な環境で実行しない。
+承認済みの既存隔離環境を用意し、P1/P2の専用 `FREEDOM_HOST_CACHE` と `TMPDIR` を明示的に引き継ぐ。Host v2.5.1、既存Mock、実Credential・実データ・通常Socket非共有を確認する。Runtimeから外部ネットワークへの取得を遮断し、隔離領域内のHost API・Mock等に必要なloopback通信のみ許可する。`fetch-host.sh` はCache欠損・破損時に再取得を試みるため、Cacheの事前準備だけで外部取得禁止を保証したとは扱わない。既存fixture内で完結する模擬取得試験は実外部取得と区別する。`env -i`/HOME/XDG/loopbackだけを完全な隔離と主張しない。AI Hulud調査中の不明な環境で実行しない。
 
-実行直前に `dist`、`release-artifacts`、Evidence、pack、run rootの今回所有と非共有・非symlinkを再確認。既存Evidenceを上書きしない。新規専用Evidenceディレクトリを使用する（例、以下の変数は専用root配下で他実行と競合しないことを確認）。
+実行直前に `dist`、`release-artifacts`、`release-artifacts/freedom.tgz`、Evidence、pack、run root、TMPDIR、Cache/version directory、Host tarballの実パス・今回所有・非共有・非symlinkを再確認。CacheとTMPDIRはHOME外の専用領域、現在の実行UID所有、group/other書込み不可。既存Evidenceを上書きしない。以下の例はP1/P2の所有境界・隔離条件が成立した場合のみ使用する。固定tarballの存在・SHA-256を直前に再確認し、欠損・破損なら後続scriptを起動しない。
 
-```sh
-EVIDENCE_ROOT=$(mktemp -d /tmp/freedom-expansion-ii-evidence.XXXXXX)
-export FREEDOM_ACCEPTANCE_EVIDENCE="$EVIDENCE_ROOT/acceptance"
-export FREEDOM_GATES_EVIDENCE="$EVIDENCE_ROOT/gates"
-export FREEDOM_G1_EVIDENCE="$EVIDENCE_ROOT/g1"
-bash scripts/verify-release-package.sh
+```bash
+(
+  set -euo pipefail
+  : "${TMPDIR:?set the dedicated temporary directory}"
+  : "${FREEDOM_HOST_CACHE:?set the dedicated host cache}"
+  export TMPDIR FREEDOM_HOST_CACHE
+  host_tarball="$FREEDOM_HOST_CACHE/v2.5.1/opencode-linux-x64.tar.gz"
+  test -f "$host_tarball"
+  test ! -L "$host_tarball"
+  printf '%s  %s\n' '44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def' "$host_tarball" | sha256sum -c -
+  EVIDENCE_ROOT=$(mktemp -d "$TMPDIR/freedom-expansion-ii-evidence.XXXXXX")
+  export FREEDOM_ACCEPTANCE_EVIDENCE="$EVIDENCE_ROOT/acceptance"
+  export FREEDOM_GATES_EVIDENCE="$EVIDENCE_ROOT/gates"
+  export FREEDOM_G1_EVIDENCE="$EVIDENCE_ROOT/g1"
+  bash scripts/verify-release-package.sh
+)
 ```
 
 既存scriptはUnit→Typecheck→Build→`FREEDOM_INTEGRATION=1 bun run test:integration`→metadata/pack/allowlist→`release-artifacts/freedom.tgz`出力。script内の再Build/packは今回所有出力先だけで実行を認める。一括実行した場合は後から同じ検証を重ねない。期待: exit 0、Unit全件PASS、Integration 3 files/49 tests（既存it数を維持した場合。各loopの新規caseも実際に観測）、skipなし。実際のcase数・成果物・F-002記録・G3失敗保持を確認。`FREEDOM_INTEGRATION=1`未設定のskipをPASSとしない。G3再現試験PASSはG3本体PASSではない。
 
-**隔離不足時の代替:** Integration/一括検証をBLOCKEDとしてS3の独立検証まで進める。前回のように既存PR/CIを後で使うことは合理的だが、本Task中のPush/PR起動は承認外。Ownerが別途CI向け限定公開を承認した場合にのみ、信頼されたCIの実行環境・権限・依存・publish非実行条件を確認し、正確なhead SHAのCI証拠を評価する。前回v0.3.0のCI証拠を今回のPASSに転用しない。新たなHarness/CI変更、危険なRuntime実行を要求しない。
+**F-003: 最終Release Artifactの直接確認（公式script成功後のみ）**
+
+今回の公式scriptが実際に出力した `release-artifacts/freedom.tgz` の実パス・所有・通常ファイル・非symlinkを確認する。P1の専用 `TMPDIR` が維持されていることを確認し、次の読み取り専用確認を実行する。Artifactは変更せず、entries一時ファイルだけを今回所有領域に作成し削除する。
+
+```bash
+(
+  set -euo pipefail
+
+  artifact=release-artifacts/freedom.tgz
+  entries=$(mktemp)
+
+  trap 'rm -f -- "$entries"' EXIT
+
+  tar -tzf "$artifact" > "$entries"
+
+  for agent in kira andrew meyrin lacus cagalli athrun mu erica
+  do
+    grep -Fxq "package/dist/agents/specs/${agent}.js" "$entries"
+    grep -Fxq "package/dist/agents/specs/${agent}.d.ts" "$entries"
+  done
+
+  sha256sum "$artifact"
+)
+```
+
+exit 0、8 Agentのjs/d.ts計16ファイルの存在、最終Artifactのpath・SHA-256をAC-09の証拠として記録する。確認できた16ファイル名と結果を報告する。Integration用pack成功、S3単独pack成功、公式scriptのexit 0だけで最終Artifact直接確認をPASSにしない。公式script成功後に最終Artifactまたは必要entryの欠落を観測した場合、検査で不適合を確認した場合はFAIL。公式script未実行なら直接確認はNOT_RUN、アクセス不能等で検査条件が成立しなければBLOCKEDとして区別する。再Build、再pack、新規スクリプト作成は行わない。
+
+**Cache・隔離不足時の代替:** Cache不足・破損・隔離条件不足ならIntegration/一括検証をBLOCKEDとしてS3の安全な独立検証まで進める。最終Artifact直接確認は未実行として扱う。前回のように既存PR/CIを後で使うことは合理的だが、本Task中のPush/PR起動は承認外。Ownerが別途CI向け限定公開を承認した場合にのみ、信頼されたCIの実行環境・権限・依存・publish非実行条件を確認し、正確なhead SHAのCI証拠を評価する。F-001の専用Cache/TMPDIR・外部取得禁止はCIにも適用し、F-003の最終Artifact直接確認は当該CIが生成した実物（同一Artifact Identityを確認した取得済みコピーを含む）に対して行う。取得できなければAC-09をPASSにしない。前回v0.3.0のCI証拠を今回のPASSに転用しない。新たなHarness/CI変更、危険なRuntime実行を要求しない。
 
 - [ ] **S5: AC判定とローカルCommit（条件成立時のみ）**
 
-AC-01〜AC-10をSpec §5に従って各々記録。静的/Unit/Runtime成分を区別。新規4 ChildケースのF-002を各項目PASS/FAIL/UNKNOWN/NOT_RUNで報告。統合実環境の実効権限UNKNOWN、Real TUI NOT_RUN、実LLM有用性NOT_RUNを維持。証拠にないPASSを補わない。
+AC-01〜AC-10をSpec §5に従って各々記録。静的/Unit/Runtime成分を区別。新規4 ChildケースのF-002を各項目PASS/FAIL/UNKNOWN/NOT_RUNで報告。統合実環境の実効権限UNKNOWN、Real TUI NOT_RUN、実LLM有用性NOT_RUNを維持。証拠にないPASSを補わない。AC-09は公式回帰とPackage検証に加え、S4のF-003で実際の最終Artifactに対する16ファイル存在確認とSHA-256記録が成立した場合のみPASS。単独pack/Integration用pack成功を代用しない。
 
 必要な公式回帰と必須ACが成立し、Scope/Safety確認済みの場合のみ、File Mapの実変更pathを限定して1ローカルCommitを作る。Git Hook・署名等の安全性も確認。`git add -A`、既存commit amend、force操作は禁止。推奨メッセージ `feat: add investigator and researcher agents`。文書を実装Commitに無断混入しない。Commit後 `git show --stat --oneline HEAD`、`git diff HEAD^ HEAD --check`、`git status --short`、親/HEADを確認。新規2 Spec・実装diffのIdentityを記録する。
 
@@ -257,6 +327,10 @@ verification:
   integration: NOT_RUN
   pack: NOT_RUN
   full_release_verification: NOT_RUN
+  final_release_artifact_check: NOT_RUN
+  final_release_artifact_path: UNKNOWN
+  final_release_artifact_sha256: UNKNOWN
+  final_release_artifact_spec_entries: []
   commands_exit_counts: []
 acceptance:
   AC-01: UNKNOWN
@@ -306,7 +380,7 @@ residual_risks: []
 | 06 | T1.S1/S4, T2.S1/S4 |
 | 07 | T2.S1/S4/S5 |
 | 08 | P1, T1.S4, T2.S3/S4/S5 |
-| 09 | T1.S4, T2.S1/S3/S4 |
+| 09 | T1.S4, T2.S1/S3/S4/S5（F-003最終Artifact直接確認） |
 | 10 | T1.S4, T2.S1/S4/S5 |
 
 Document task ends here. Implementation requires Human Owner approval. 推奨実行方式はNative（2 Taskの依存が明確、既存fixtureを再利用でき、追加Subagent Context消費を避けられる）。
