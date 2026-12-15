@@ -8,6 +8,19 @@
   read-only enforcement for Andrew and Meyrin.
 - Preserve the existing G3 FAIL and Session Preparation/handoff HOLD.
 
+## [0.5.0](https://github.com/yohi/freedom/compare/v0.4.0...v0.5.0) (2026-12-15)
+
+
+### Features
+
+* introduce Permission Architecture v2 foundation ([1750ccd](https://github.com/yohi/freedom/commit/1750ccdb33aa19307f53cefd562e09926f5756bf))
+* introduce permission foundation and restrictive capability policies ([b5d7b42](https://github.com/yohi/freedom/commit/b5d7b42c208c04157b75da111fb0d02fffa5b38e))
+
+
+### Bug Fixes
+
+* make permission effect comparison explicitly binary ([46469dd](https://github.com/yohi/freedom/commit/46469dd2b6aa4bb11d89c90da82d467c21ea16a5))
+
 ## [0.4.0](https://github.com/yohi/freedom/compare/v0.3.0...v0.4.0) (2026-12-15)
 
 
