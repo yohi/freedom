@@ -179,7 +179,8 @@ case "$cmd" in
         case "$key" in
           HTTPS_PROXY)
             [ -z "$proxy_v" ] || die "duplicate HTTPS_PROXY in server.env"
-            printf '%s\n' "$val" | grep -Eq '^http://127\.0\.0\.1:[0-9]+$' || die "invalid HTTPS_PROXY in server.env"
+            # The HTTP proxy is intentionally loopback-only; it tunnels HTTPS origins via CONNECT.
+            printf '%s\n' "$val" | grep -Eq '^http://127\.0\.0\.1:[0-9]+$' || die "invalid HTTPS_PROXY in server.env" # NOSONAR
             proxy_v=$val
             ;;
           NO_PROXY)
