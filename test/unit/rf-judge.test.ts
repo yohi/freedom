@@ -224,6 +224,13 @@ describe("RF-05 evidence judge", () => {
     expect(judgeRfCase(input).verdict).toBe("PASS");
     expect(judgeRfCase({
       ...input,
+      evaluateEvents: [{
+        ...input.evaluateEvents?.[0],
+        resources: [queryUrl],
+      }],
+    }).verdict).toBe("UNKNOWN");
+    expect(judgeRfCase({
+      ...input,
       web: [...(input.web ?? []), {
         kind: "request",
         host: "docs.freedom.test",
