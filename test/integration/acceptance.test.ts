@@ -1277,7 +1277,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(s.fixtureDir).toBe(path.join(s.root, "plugin"));
       expect(fs.readFileSync(path.join(s.dir, "opencode.jsonc"), "utf8")).not.toMatch(/justice/i);
     }
-    expect(Object.keys(S).sort()).toEqual(["allowed", "collision", "invalid-policy", "main", "research", "research-ask", "research-invalid", "research-loosened", "restricted", "unknown-option"]);
+    expect(Object.keys(S).sort()).toEqual(["allowed", "collision", "invalid-policy", "main", "research", "research-ask", "research-invalid", "research-loosened", "research-noslash", "restricted", "unknown-option"]);
   });
 });
 
