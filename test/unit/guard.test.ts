@@ -588,6 +588,24 @@ describe("observation", () => {
     await expectBlocked(onExecuteBefore(execEvent("execute", "freedom/kira"), thrower));
   });
 
+  it("emits the evaluated event and applied decision together as test evidence", async () => {
+    const observations: Array<{ correlationID: string; event: unknown; decision: unknown; applied: boolean }> = [];
+    const ev = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+    await onEvaluate(ev, {
+      ...withPolicy(policy),
+      onEvaluateObservation: (observation) => observations.push(observation),
+    });
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      event: ev,
+      decision: { stage: "evaluate", agent: "freedom/kira", freedom_decision: "ask" },
+      applied: true,
+    });
+    expect(observations[0]?.correlationID).toEqual(expect.any(String));
+    expect(Object.isFrozen(observations[0])).toBe(true);
+    expect(Object.isFrozen(observations[0]?.event)).toBe(true);
+  });
+
   it("frozen event reports applied=false", async () => {
     const { seen, observe } = record();
     const ev = Object.freeze(evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" }));
@@ -655,5 +673,109 @@ describe("observation", () => {
     await evaluate!(ev);
     expect(ev.effect).toBe("ask");
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe("research.fetch guard (Erica, enabled)", () => {
+  const A = "https://docs.freedom.test/";
+  const fetchPolicy = (() => {
+    const r = parsePermissionPolicy({ enable: { "freedom/erica": { "research.fetch": { allow: [A] } } } });
+    if (!r.ok) throw new Error(r.error);
+    return r.policy;
+  })();
+  const ev = (effect: Effect, resources: unknown, agent = "freedom/erica"): EvaluateEvent =>
+    ({ sessionID: "ses_1", agent, action: "webfetch", resources, effect }) as EvaluateEvent;
+  const tool = (url: unknown, agent = "freedom/erica", codemode = false): ExecuteBeforeEvent =>
+    ({ tool: "webfetch", agent, codemode, sessionID: "ses_1", messageID: "m", id: "c", input: { url } }) as ExecuteBeforeEvent;
+
+  it("evaluate: allowed URL stays allow; outside URL becomes deny with a URL-free message", async () => {
+    const e1 = ev("allow", [`${A}next/`]);
+    await onEvaluate(e1, withPolicy(fetchPolicy));
+    expect(e1.effect).toBe("allow");
+    const e2 = ev("allow", ["https://evil.test/secret-path/"]);
+    await onEvaluate(e2, withPolicy(fetchPolicy));
+    expect(e2.effect).toBe("deny");
+    expect(e2.message).toBe("Freedom: freedom/erica may not webfetch");
+    expect(String(e2.message)).not.toMatch(/evil|secret/);
+  });
+
+  it("evaluate: a received ask becomes deny even inside the allowlist; an unreadable resource list is not allowed", async () => {
+    const e1 = ev("ask", [`${A}next/`]);
+    await onEvaluate(e1, withPolicy(fetchPolicy));
+    expect(e1.effect).toBe("deny");
+    const e2 = { sessionID: "s", agent: "freedom/erica", action: "webfetch", effect: "allow" } as EvaluateEvent;
+    Object.defineProperty(e2, "resources", { get() { throw new Error("boom"); } });
+    await onEvaluate(e2, withPolicy(fetchPolicy));
+    expect(e2.effect).toBe("deny");
+  });
+
+  it("evaluate: another agent and a disabled Erica are denied; a non-Freedom agent is untouched", async () => {
+    for (const [agent, policy] of [["freedom/kira", fetchPolicy], ["freedom/erica", DEFAULT_PERMISSION_POLICY]] as const) {
+      const e = ev("allow", [`${A}`], agent);
+      await onEvaluate(e, withPolicy(policy));
+      expect(e.effect).toBe("deny");
+    }
+    const other = ev("allow", ["https://evil.test/"], "build");
+    await onEvaluate(other, withPolicy(fetchPolicy));
+    expect(other.effect).toBe("allow");
+  });
+
+  it("execute.before: blocks outside URLs and Code Mode without echoing the URL; passes an allowed one", async () => {
+    await expect(onExecuteBefore(tool(`${A}next/#sec`), withPolicy(fetchPolicy))).resolves.toBeUndefined();
+    const err = await expectBlocked(onExecuteBefore(tool("https://evil.test/leak/"), withPolicy(fetchPolicy)));
+    expect(err.message).toBe("FREEDOM_GUARD_BLOCKED: freedom/erica may not use tool webfetch");
+    await expectBlocked(onExecuteBefore(tool(`${A}x`, "freedom/erica", true), withPolicy(fetchPolicy)));
+    await expectBlocked(onExecuteBefore(tool(`${A}x?q=1`), withPolicy(fetchPolicy)));
+    await expectBlocked(onExecuteBefore(tool(`${A}x`, "freedom/kira"), withPolicy(fetchPolicy)));
+    await expectBlocked(onExecuteBefore(tool(`${A}x`), withPolicy(DEFAULT_PERMISSION_POLICY)));
+  });
+
+  it("observes a RESOURCE_NOT_ALLOWED and an ASK_NOT_SUPPORTED decision", async () => {
+    const seen: Decision[] = [];
+    const d = withPolicy(fetchPolicy, (x) => void seen.push(x));
+    await onEvaluate(ev("allow", ["https://evil.test/"]), d);
+    await onEvaluate(ev("ask", [`${A}x`]), d);
+    expect(seen.map((x) => [x.capability, x.reason])).toEqual([
+      ["research.fetch", "RESOURCE_NOT_ALLOWED"],
+      ["research.fetch", "ASK_NOT_SUPPORTED"],
+    ]);
+  });
+
+  it("requires a verified Erica registry state for evaluate and execute.before", async () => {
+    for (const state of STATES.filter((state) => state !== "VERIFIED" && state !== "COLLIDED_DISPOSED")) {
+      const d = withPolicy(fetchPolicy, undefined, state);
+      const evaluate = ev("allow", [`${A}next/`]);
+
+      await onEvaluate(evaluate, d);
+      expect(evaluate.effect, `evaluate with ${state}`).toBe("deny");
+      await expectBlocked(onExecuteBefore(tool(`${A}next/`), d));
+    }
+  });
+
+  it("fails closed when registry state lookup throws", async () => {
+    const d = { ...withPolicy(fetchPolicy), state: () => { throw new Error("registry unavailable"); } };
+    const evaluate = ev("allow", [`${A}next/`]);
+
+    await onEvaluate(evaluate, d);
+    expect(evaluate.effect).toBe("deny");
+    await expectBlocked(onExecuteBefore(tool(`${A}next/`), d));
+  });
+
+  it("stops allowing after a verified registry becomes UNKNOWN, without loosening native deny", async () => {
+    let state: AgentState = "VERIFIED";
+    const d = { ...withPolicy(fetchPolicy), state: () => state };
+    const allowed = ev("allow", [`${A}next/`]);
+    await onEvaluate(allowed, d);
+    expect(allowed.effect).toBe("allow");
+
+    state = "UNKNOWN";
+    const lost = ev("allow", [`${A}next/`]);
+    await onEvaluate(lost, d);
+    expect(lost.effect).toBe("deny");
+    await expectBlocked(onExecuteBefore(tool(`${A}next/`), d));
+
+    const nativeDeny = ev("deny", [`${A}next/`]);
+    await onEvaluate(nativeDeny, d);
+    expect(nativeDeny.effect).toBe("deny");
   });
 });

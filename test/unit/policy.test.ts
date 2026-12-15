@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_SPECS } from "../../src/agents/catalog.js";
 import { rulesFor } from "../../src/guard/matrix.js";
-import { DEFAULT_PERMISSION_POLICY, ownerEffect, parsePermissionPolicy, rulesForAgent } from "../../src/guard/policy.js";
+import { nativeFetchRules } from "../../src/guard/fetch-url.js";
+import { DEFAULT_PERMISSION_POLICY, fetchAllowFor, ownerEffect, parsePermissionPolicy, rulesForAgent } from "../../src/guard/policy.js";
 
 const spec = (id: string) => {
   const s = AGENT_SPECS.find((x) => x.id === id);
@@ -124,5 +125,87 @@ describe("parsePermissionPolicy / rulesForAgent", () => {
     expect(Object.isFrozen(p.agents["freedom/kira"])).toBe(true);
     expect(Object.isFrozen(DEFAULT_PERMISSION_POLICY)).toBe(true);
     expect(Object.isFrozen(DEFAULT_PERMISSION_POLICY.agents)).toBe(true);
+  });
+});
+
+describe("research.fetch enable contract", () => {
+  const A = "https://docs.freedom.test/";
+  const B = "https://repo.freedom.test/org/repo/";
+  const en = (allow: unknown, extra: Record<string, unknown> = {}) => ({ enable: { "freedom/erica": { "research.fetch": { allow, ...extra } } } });
+
+  it("enable absent or empty is the v0.5.0 policy", () => {
+    for (const raw of [undefined, {}, { enable: {} }]) {
+      const p = ok(raw);
+      expect(p.ericaFetch).toEqual([]);
+      for (const s of AGENT_SPECS) expect(rulesForAgent(s, p)).toEqual(rulesFor(s.role));
+    }
+    expect(DEFAULT_PERMISSION_POLICY.ericaFetch).toEqual([]);
+  });
+
+  it("accepts nested prefixes and projects only for Erica, after the baseline and owner restrictions", () => {
+    const p = ok({ ...en([A, B, "https://repo.freedom.test/org/"]), agents: { "freedom/erica": { capabilities: { "skill.load": "deny" } } } });
+    expect(fetchAllowFor(p, spec("freedom/erica"))).toEqual([A, B, "https://repo.freedom.test/org/"]);
+    expect(rulesForAgent(spec("freedom/erica"), p)).toEqual([
+      ...rulesFor("read-only"),
+      { action: "skill", resource: "*", effect: "deny" },
+      ...nativeFetchRules([A, B, "https://repo.freedom.test/org/"]),
+    ]);
+    for (const s of AGENT_SPECS.filter((x) => x.id !== "freedom/erica")) {
+      expect(fetchAllowFor(p, s)).toEqual([]);
+      expect(rulesForAgent(s, p)).toEqual(rulesFor(s.role));
+    }
+  });
+
+  const sparse: string[] = [];
+  sparse[1] = A;
+  const withExtra = Object.assign([A], { extra: 1 });
+  const withSymbol = Object.assign([A], { [Symbol("s")]: 1 });
+  let getterCalls = 0;
+  const withGetter: string[] = [A];
+  Object.defineProperty(withGetter, "0", { enumerable: true, get: () => (getterCalls++, A) });
+  const bad: [string, unknown][] = [
+    ["restrict-only research.fetch", caps("freedom/erica", { "research.fetch": "deny" })],
+    ["other agent", { enable: { "freedom/kira": { "research.fetch": { allow: [A] } } } }],
+    ["other capability", { enable: { "freedom/erica": { "research.search": { allow: [A] } } } }],
+    ["erica without capability", { enable: { "freedom/erica": {} } }],
+    ["extra key under research.fetch", en([A], { effect: "ask" })],
+    ["extra key under erica", { enable: { "freedom/erica": { "research.fetch": { allow: [A] }, other: 1 } } }],
+    ["allow missing", { enable: { "freedom/erica": { "research.fetch": {} } } }],
+    ["empty allow", en([])],
+    ["33 entries", en(Array.from({ length: 33 }, (_, i) => `https://h${i}.freedom.test/`))],
+    ["duplicate", en([A, A])],
+    ["invalid entry", en(["http://docs.freedom.test/"])],
+    ["non-string element", en([A, 1])],
+    ["non-array object", en({ 0: A, length: 1 })],
+    ["string", en(A)],
+    ["sparse array", en(sparse)],
+    ["array with own property", en(withExtra)],
+    ["array with symbol key", en(withSymbol)],
+    ["accessor element", en(withGetter)],
+    ["enable array", { enable: [] }],
+    ["enable null", { enable: null }],
+    ["__proto__ under enable", { enable: JSON.parse('{"__proto__":{}}') }],
+    ["accessor enable", Object.defineProperty({}, "enable", { enumerable: true, get: () => ({}) })],
+  ];
+  it.each(bad)("rejects %s without echoing input", (_n, raw) => {
+    const r = parsePermissionPolicy(raw);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).not.toMatch(/freedom\.test|https?:|extra|kira/);
+  });
+
+  it("never runs an accessor element", () => {
+    getterCalls = 0;
+    expect(parsePermissionPolicy(en(withGetter)).ok).toBe(false);
+    expect(getterCalls).toBe(0);
+  });
+
+  it("snapshot is a frozen copy independent of the raw array", () => {
+    const raw = [A, B];
+    const p = ok(en(raw));
+    raw.push("https://evil.test/");
+    raw[0] = "https://evil.test/";
+    expect(p.ericaFetch).toEqual([A, B]);
+    expect(Object.isFrozen(p.ericaFetch)).toBe(true);
+    expect(p.ericaFetch).not.toBe(raw);
   });
 });

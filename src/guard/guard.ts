@@ -9,6 +9,13 @@ import { resolveEvaluate, resolveTool, type Decision, type DecisionSubject } fro
 /** Spec 7 identity classes. `FREEDOM` = the ID is in the catalog. */
 export type Identity = { kind: "FREEDOM"; id: string } | { kind: "NON_FREEDOM"; id: string } | { kind: "UNIDENTIFIED" };
 
+export interface GuardEvaluateObservation {
+  readonly correlationID: string;
+  readonly event: Readonly<Pick<EvaluateEvent, "sessionID" | "agent" | "action" | "resources" | "effect" | "message">>;
+  readonly decision: Decision;
+  readonly applied: boolean;
+}
+
 export interface GuardDeps {
   /** The registry's per-agent state (spec 6.4). */
   state(id: string): AgentState;
@@ -17,9 +24,12 @@ export interface GuardDeps {
   readonly policy?: PermissionPolicy;
   /** Called only for an actual tighten / block. `applied` is whether the change was confirmed. Never alters a decision. */
   readonly observe?: (decision: Decision, applied: boolean) => void;
+  /** Test-only paired evidence for one evaluate-hook invocation; never affects authorization. */
+  readonly onEvaluateObservation?: (observation: GuardEvaluateObservation) => void;
 }
 
 const SPECS: ReadonlyMap<string, AgentSpec> = new Map(AGENT_SPECS.map((s) => [s.id, s]));
+let evaluateObservationSequence = 0;
 
 export function classify(agentID: string | undefined): Identity {
   if (typeof agentID !== "string" || agentID === "") return { kind: "UNIDENTIFIED" };
@@ -48,7 +58,14 @@ function subjectFor(identity: Identity, state: (id: string) => AgentState): Deci
   if (identity.kind === "UNIDENTIFIED") return { kind: "UNIDENTIFIED" };
   const spec = SPECS.get(identity.id);
   if (identity.kind === "NON_FREEDOM" || spec === undefined) return { kind: "NON_FREEDOM" };
-  return guardedRole(identity, state) === undefined ? { kind: "COLLIDED_DISPOSED" } : { kind: "MANAGED", spec };
+  let current: AgentState = "UNKNOWN";
+  try {
+    current = state(identity.id);
+  } catch {
+    // Registry failures must never grant Erica's research.fetch exception.
+  }
+  if (current === "COLLIDED_DISPOSED") return { kind: "COLLIDED_DISPOSED" };
+  return { kind: "MANAGED", spec, registryVerified: current === "VERIFIED" };
 }
 
 /** The message for a tightened effect: fixed text plus the agent id and the action name, as before. */
@@ -77,6 +94,30 @@ function notify(deps: GuardDeps, decision: Decision, applied: boolean): void {
   }
 }
 
+/** Separate test-only observation failures from the authorization path. */
+function notifyEvaluateObservation(
+  deps: GuardDeps,
+  event: EvaluateEvent,
+  decision: Decision,
+  applied: boolean,
+): void {
+  if (deps.onEvaluateObservation === undefined) return;
+  try {
+    const correlationID = `evaluate-${++evaluateObservationSequence}`;
+    const eventSnapshot = Object.freeze({
+      sessionID: event.sessionID,
+      agent: event.agent,
+      action: event.action,
+      resources: Object.freeze([...event.resources]),
+      effect: event.effect,
+      message: event.message,
+    });
+    deps.onEvaluateObservation(Object.freeze({ correlationID, event: eventSnapshot, decision, applied }));
+  } catch {
+    // swallowed: test evidence can neither change nor block a decision
+  }
+}
+
 /**
  * `permission.hook("evaluate")`. Mutates `event` in place. Never throws (a throw would be a host defect), and
  * never loosens: the final effect is the received one or stricter (allow < ask < deny). The decision comes from
@@ -95,7 +136,13 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
     } catch {
       subject = { kind: "UNIDENTIFIED" };
     }
-    const decision = resolveEvaluate(subject, event.action, received, policy);
+    let resources: unknown;
+    try {
+      resources = event.resources;
+    } catch {
+      resources = undefined; // an unreadable resource list is never an allowed one
+    }
+    const decision = resolveEvaluate(subject, event.action, received, policy, resources);
     if (decision.disposition !== "TIGHTEN" || decision.freedom_decision === null) return;
     const target = decision.freedom_decision;
     let applied = false;
@@ -113,6 +160,7 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
       }
     }
     notify(deps, decision, applied);
+    notifyEvaluateObservation(deps, event, decision, applied);
   } catch {
     // Malformed or frozen event: nothing safe to do without throwing into the host.
   }
@@ -130,10 +178,17 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
   }
   const identity = classify(event.agent);
   const tool = event.tool;
+  let call: { codemode: unknown; input: unknown };
+  try {
+    call = { codemode: event.codemode, input: event.input };
+  } catch {
+    call = { codemode: true, input: undefined }; // unreadable call data fails closed
+  }
   const decision = resolveTool(
     subjectFor(identity, (id) => deps.state(id)),
     tool,
     deps.policy ?? DEFAULT_PERMISSION_POLICY,
+    call,
   );
   if (decision.disposition !== "BLOCK") return;
   notify(deps, decision, true);
@@ -172,8 +227,15 @@ export async function installGuard(
   registry: { state(id: string): AgentState },
   policy: PermissionPolicy = DEFAULT_PERMISSION_POLICY,
   observe?: GuardDeps["observe"],
+  onEvaluateObservation?: GuardDeps["onEvaluateObservation"],
 ): Promise<GuardInstall> {
-  const deps: GuardDeps = { state: (id) => registry.state(id), sessionAgent: (id) => port.sessionAgent(id), policy, observe };
+  const deps: GuardDeps = {
+    state: (id) => registry.state(id),
+    sessionAgent: (id) => port.sessionAgent(id),
+    policy,
+    observe,
+    onEvaluateObservation,
+  };
   let evaluate: NativeRegistration;
   try {
     evaluate = await port.permissionHook((event) => onEvaluate(event, deps));

@@ -7,7 +7,8 @@ export type CapabilityID =
   | "filesystem.edit"
   | "shell.execute"
   | "interaction.question"
-  | "skill.load";
+  | "skill.load"
+  | "research.fetch";
 
 export interface CapabilityDefinition {
   readonly id: CapabilityID;
@@ -38,6 +39,8 @@ export const CAPABILITIES: readonly CapabilityDefinition[] = Object.freeze([
   def("shell.execute", ["shell"], ["shell"], "ask", "deny"),
   def("interaction.question", ["question"], ["question"], "allow", "allow"),
   def("skill.load", ["skill"], ["skill"], "allow", "allow"),
+  // Never allowed by a Role ceiling: policy.ts parses the owner `enable` contract; resolver.ts enforces its allowlist.
+  def("research.fetch", ["webfetch"], ["webfetch"], "deny", "deny"),
 ]);
 
 const index = (pick: (c: CapabilityDefinition) => readonly string[]): ReadonlyMap<string, CapabilityID> =>
@@ -53,6 +56,11 @@ export const capabilityForAction = (value: unknown): CapabilityID | undefined =>
 export const capabilityForTool = (value: unknown): CapabilityID | undefined =>
   typeof value === "string" ? BY_TOOL.get(value) : undefined;
 export const isCapabilityID = (value: unknown): value is CapabilityID => typeof value === "string" && BY_ID.has(value);
+
+/** The six capabilities an owner may restrict (restrict-only contract, unchanged since v0.5.0). */
+export type RestrictableCapabilityID = Exclude<CapabilityID, "research.fetch">;
+export const isRestrictableCapabilityID = (value: unknown): value is RestrictableCapabilityID =>
+  isCapabilityID(value) && value !== "research.fetch";
 
 export const invariantFor = (role: Role, id: CapabilityID): Effect => BY_ID.get(id)!.ceilings[role];
 

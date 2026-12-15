@@ -5,6 +5,7 @@ import {
   capabilityForTool,
   ceilingActions,
   invariantFor,
+  isRestrictableCapabilityID,
   type CapabilityID,
 } from "../../src/guard/capabilities.js";
 import { rulesFor, type Role } from "../../src/guard/matrix.js";
@@ -20,7 +21,7 @@ const IDS: CapabilityID[] = [
 
 describe("capabilities", () => {
   it("fixed capability registry and exact reverse lookup", () => {
-    expect(CAPABILITIES.map((x) => x.id)).toEqual(IDS);
+    expect(CAPABILITIES.map((x) => x.id)).toEqual([...IDS, "research.fetch"]);
     expect(capabilityForTool("write")).toBe("filesystem.edit");
     expect(capabilityForTool("patch")).toBe("filesystem.edit");
     expect(capabilityForTool("edit")).toBe("filesystem.edit");
@@ -40,6 +41,7 @@ describe("capabilities", () => {
       ["shell.execute", ["shell"], ["shell"]],
       ["interaction.question", ["question"], ["question"]],
       ["skill.load", ["skill"], ["skill"]],
+      ["research.fetch", ["webfetch"], ["webfetch"]],
     ]);
     const table: Record<CapabilityID, [string, string]> = {
       "filesystem.read": ["allow", "allow"],
@@ -48,11 +50,22 @@ describe("capabilities", () => {
       "shell.execute": ["ask", "deny"],
       "interaction.question": ["allow", "allow"],
       "skill.load": ["allow", "allow"],
+      "research.fetch": ["deny", "deny"],
     };
-    for (const id of IDS) {
+    for (const id of [...IDS, "research.fetch" as CapabilityID]) {
       expect(invariantFor("implementer", id)).toBe(table[id][0]);
       expect(invariantFor("read-only", id)).toBe(table[id][1]);
     }
+  });
+
+  it("research.fetch maps webfetch, is deny for every role, and is not restrictable", () => {
+    expect(capabilityForAction("webfetch")).toBe("research.fetch");
+    expect(capabilityForTool("webfetch")).toBe("research.fetch");
+    expect(invariantFor("implementer", "research.fetch")).toBe("deny");
+    expect(invariantFor("read-only", "research.fetch")).toBe("deny");
+    expect(isRestrictableCapabilityID("research.fetch")).toBe(false);
+    for (const id of IDS) expect(isRestrictableCapabilityID(id)).toBe(true);
+    expect(isRestrictableCapabilityID("constructor")).toBe(false);
   });
 
   it("no duplicate action or tool", () => {

@@ -1,7 +1,8 @@
-import { realpathSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
 import { Plugin } from "@opencode/plugin";
 import { AgentRegistry } from "./agents/register.js";
-import { installGuard } from "./guard/guard.js";
+import { installGuard, type GuardDeps, type GuardEvaluateObservation } from "./guard/guard.js";
 import type { Decision } from "./guard/resolver.js";
 import { createNativePort, type FreedomContext, type NativeRegistration } from "./native.js";
 import { parseOptions, type FsPort } from "./options.js";
@@ -59,6 +60,46 @@ function makeObserver(): (decision: Decision, applied: boolean) => void {
   };
 }
 
+/** Acceptance-only paired observation; regular public decision logs remain unchanged. */
+function makeEvaluateTestObserver(): GuardDeps["onEvaluateObservation"] {
+  const home = process.env.HOME;
+  const root = home === undefined ? undefined : path.dirname(home);
+  const traceFile = process.env.FREEDOM_ACCEPTANCE_TRACE;
+  if (
+    root === undefined ||
+    path.basename(home!) !== "home" ||
+    process.env.OPENCODE_DISABLE_AUTOUPDATE !== "1" ||
+    traceFile !== path.join(root, "rf-observations.jsonl") ||
+    !existsSync(path.join(root, ".freedom-run"))
+  ) return undefined;
+  return (observation: GuardEvaluateObservation) => {
+    try {
+      const { correlationID, event, decision, applied } = observation;
+      appendFileSync(traceFile, `${JSON.stringify({
+        correlationID,
+        event: {
+          sessionID: event.sessionID,
+          agent: event.agent,
+          action: event.action,
+          resources: event.resources,
+          effect: event.effect,
+          message: event.message,
+        },
+        decision: {
+          stage: decision.stage,
+          agent: decision.agent,
+          capability: decision.capability,
+          freedom_decision: decision.freedom_decision,
+          reason: decision.reason,
+          applied,
+        },
+      })}\n`, { mode: 0o600 });
+    } catch {
+      // Test evidence is best-effort and cannot affect authorization.
+    }
+  };
+}
+
 const noop = async (): Promise<void> => {};
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -103,7 +144,13 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
     policy,
   );
 
-  const installed = await installGuard(port, registry, policy, policy.observe ? makeObserver() : undefined);
+  const installed = await installGuard(
+    port,
+    registry,
+    policy,
+    policy.observe ? makeObserver() : undefined,
+    makeEvaluateTestObserver(),
+  );
   if (!installed.ok) {
     log(
       installed.residual === 0
