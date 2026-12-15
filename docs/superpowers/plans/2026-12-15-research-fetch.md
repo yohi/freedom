@@ -8,7 +8,7 @@
 
 **Tech Stack:** Bun 1.4.5, TypeScript 7.0.2, Vitest 5.1.2, @types/node 26.6.12, @opencode/plugin 2.5.1, OpenCode v2.5.1 Linux x64.
 
-**Spec:** `docs/superpowers/specs/2026-12-15-research-fetch-design.md`（R0.2.0）
+**Spec:** `docs/superpowers/specs/2026-12-15-research-fetch-design.md`（R0.2.1）
 
 **Baseline:** v0.5.0 / master `fa7b97b7a53667084fb51965c1692e174c55979f`
 
@@ -25,6 +25,8 @@
 - 実ネットワーク取得なし。Runtimeは既存隔離Harness＋ローカルMockのみ。実Credential・実データ不使用。
 - 継承: v2計画のPreflight P1/P2（専用root・TMPDIR・FREEDOM_HOST_CACHE・tarball SHA-256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def`・外部取得遮断）。未実行/UNKNOWN/観測FAILを区別し、未確認をPASSにしない。
 - G1/G2、G3 FAIL/HOLD、G3_CONFIRMED=false、Session Preparation/Handoff HOLD、Task 8未実装を維持。
+- 実装時の補足条件（Owner承認済み・継承）: 承認済み2文書の未コミット状態を許容し、cleanにするためだけのCommit・stash・resetをしない。Host原文は信頼できる経路（P3）で取得する。隔離Runtimeへ実Credentialを持ち込まない。専用root・TMPDIR・Host Cache・固定tarballを使う。ディスク容量・inode・quotaを事前に確認する。実ネットワークへの通信を遮断する。不要な全Integrationの再実行を避ける。v0.5.0検証用Artifactとv0.6.0正式Release Artifactを区別する。
+- reason変更の区別: research.fetch追加に伴う他Agentの `webfetch` のreason変更（UNKNOWN_CAPABILITY → INVARIANT_LIMIT、effectはdenyのまま）は意図した変更とし、既存6 Capabilityの回帰とは区別して期待値を更新する。
 - Git: 原則1ローカルCommit（全Task完了後、Owner承認時のみ）。Push/PR/Issue/Merge/Release/Portal/dotfiles-ai変更なし。
 
 ## File Map
@@ -43,9 +45,10 @@
 | `src/agents/specs/erica.ts` | 3 | Modify: revision 2 Prompt |
 | `test/unit/guard.test.ts` / `integrity.test.ts` / `register.test.ts` / `server.test.ts` / `options.test.ts` | 3 | Modify |
 | `README.md` / `CHANGELOG.md` | 3 | Modify: RF-08 |
-| `test/integration/harness/mock_web.py` | 4 | Create: CONNECT proxy＋TLS origin Mock（`.test` hostのみ） |
-| `test/integration/harness/runner.sh` | 4 | Modify: `start-server` に許可済みenv（`HTTPS_PROXY`・`NO_PROXY`・`NODE_EXTRA_CA_CERTS`）の受け渡しのみ追加 |
-| `test/integration/fixtures/acceptance-probe.js` / `test/integration/acceptance.test.ts` | 4 | Modify: research scenario群 |
+| `test/integration/harness/mock_web.py` | 4 | Create: loopback限定のCONNECT proxy＋TLS origin Mock（`*.freedom.test` のみ）、bind確認行、接続・リクエスト記録 |
+| `test/integration/harness/runner.sh` | 4 | Modify（最小限）: `start-web` サブコマンドの追加（`web.pid`・`await_owned`）、`stop` の対象への `web` の追加、`start-server` での `ROOT/server.env` の受け渡し（3キー限定。source/evalは使わない） |
+| `test/integration/harness/start.ts` | 4 | Modify: `StartOptions.web` が指定された場合だけ、web portの割当て（3portの重複防止）、CAと証明書の生成、`server.env` の書込み、`start-web`、bind確認、失敗時の停止とretryを行う。未指定時の挙動は不変 |
+| `test/integration/fixtures/acceptance-probe.js` / `test/integration/acceptance.test.ts` | 4 | Modify: research scenario群、成功対照用の非Freedom fixture agent `acc/web`、Session permissions caseと証拠の記録 |
 
 上記以外（`catalog.ts`・`integrity.ts`・`native.ts`・`register.ts`・`matrix.ts`・`src/prepare/*`・`package.json`・lockfile・CI）はバイト不変。必要が生じたら停止してOwnerに報告する。
 
@@ -56,14 +59,15 @@
 - 許可内から許可内への、queryを付けたredirect（`?lang=en` 等）: Guardでdenyになる。エラーにURLを含まないことをTask 2で固定し、Task 4でcaseとして観測する。
 - 非ASCIIやpercent-encodingを含むパス（空白入りのファイル名など）: denyになる（Spec判断1）。Task 2のテストで固定し、READMEの制約に記載する。
 - 許可リスト内で包含関係にあるエントリ（`…/org/` と `…/org/repo/`）: 重複ではないのでvalid。Task 2のparseテストで固定する。
+- `allow` に通常のArray以外の形（疎配列、独自プロパティ付き、accessor要素）: invalidで、getterは実行されない。Task 2 S5で固定する（F-007）。
 
 ---
 
 ## Preflight
 
-- [ ] **P1: 承認とIdentity**: Human Ownerの実装開始承認、Spec R0.2.0と本計画のBlob、開始HEAD＝`fa7b97b…` 以降で差分が2文書のみであることを確認する。branch `feature/research-fetch`（master直接作業禁止）。`git status --short` は空。
+- [ ] **P1: 承認とIdentity**: Human Ownerの実装開始承認を確認する。Spec R0.2.1と本計画のBlob、開始HEAD（`feature/research-fetch`、base `fa7b97b…` からの差分が2文書のみ）を記録する。master上で直接作業しない。承認済み2文書の未コミット差分は許容し、cleanにするためだけのCommit・stash・resetはしない。それ以外の予期しない差分があれば停止する。
 - [ ] **P2: 隔離環境**: v2計画P1と同じ条件で、専用rootと環境変数を用意する（`TMPDIR`、`FREEDOM_HOST_CACHE`、`FREEDOM_ACCEPTANCE_EVIDENCE`）。Host tarballのSHA-256一致と、loopback以外への外部取得の遮断を確認する。いずれかが不足すればTask 4は起動せずBLOCKED（Task 1〜3は続行可）。
-- [ ] **P3: Host原文の取得**: `gh api repos/anomalyco/opencode/contents/<path>?ref=v2.5.1` で `packages/core/src/util/wildcard.ts`・`permission/policy.ts`・`permission.ts`・`tool/plugin/webfetch.ts`・`config/plugin/agent.ts` を `$FREEDOM_ACCEPTANCE_EVIDENCE/host-src/` に保存し、SHA-256を記録する。Spec §4 H1〜H11の行番号と照合し、不一致なら停止してOwnerに報告する。
+- [ ] **P3: Host原文の取得**: `gh api repos/anomalyco/opencode/contents/<path>?ref=v2.5.1` で `packages/core/src/util/wildcard.ts`・`permission/policy.ts`・`permission.ts`・`tool/plugin/webfetch.ts`・`config/plugin/agent.ts`・`packages/client/src/effect/api/api.ts`（f-sessionのHTTP経路の特定にも使う）を `$FREEDOM_ACCEPTANCE_EVIDENCE/host-src/` に保存し、SHA-256を記録する。Spec §4 H1〜H12の行番号と照合し、不一致なら停止してOwnerに報告する。
 - [ ] **P4: Baseline**: `bun run test`、`bun run typecheck`、`bun run build` が成功することを確認し、件数を記録する。
 
 ## Task 1 — RF-03 先行実証（テストのみ。製品コード変更なし）
@@ -141,11 +145,19 @@
   - `ceilingFor` の結果がv0.5.0と同一。
   - `isRestrictableCapabilityID("research.fetch") === false`。
   - `parsePermissionPolicy` invalid: `agents.erica.capabilities["research.fetch"]`、`enable` の他Agent・他Capability・`allow` 以外のキー、空配列・33件・重複・invalidエントリ、accessor、`__proto__` キー、非plain。error文字列に入力値を含まない。
+  - `allow` 配列（F-007、Spec §5.2）がinvalid:
+    - 非配列（object・string）
+    - 疎配列 `[, "https://a.test/"]`
+    - 独自文字列プロパティ付きの配列（`Object.assign([p], { extra: 1 })`）
+    - Symbolキー付きの配列
+    - index要素がaccessorの配列（`Object.defineProperty(arr, "0", { get })` で、getterの呼出回数が0であることも確認）
+    - 非文字列要素
+  - `allow` 配列がvalid: 通常の配列（`length` だけを持つ）。結果は新しい配列で、`Object.isFrozen` であり、raw配列への `push` やindex書換えがsnapshotに影響しない。
   - valid: 包含関係のある2エントリ。
   - `enable` なし・`enable:{}` → `ericaFetch` は `[]`、`DEFAULT_PERMISSION_POLICY` と規則が等価。
   - parse結果がdeep freezeされ、rawの配列を変更しても影響しない。
   - `rulesForAgent`: 8 Agent×enable有無で、Erica+enable以外はv0.5.0の期待値と完全一致。Erica+enableは `[...rulesFor("read-only"), ...ownerRestrictions, ...nativeFetchRules(allow)]`。
-- [ ] **S6: 実装**して、S5をPASSさせる。`parsePermissionPolicy` のトップレベル許可キーに `enable` を追加し、既存の `plainEntries` を再利用する。
+- [ ] **S6: 実装**して、S5をPASSさせる。`parsePermissionPolicy` のトップレベル許可キーに `enable` を追加し、object階層には既存の `plainEntries` を変更せずに再利用する。`allow` には新設の `function plainStringArray(value: unknown, max: number): string[] | undefined`（`policy.ts` 内の非export関数）を使う。Spec §5.2のF-007規則に従い、`Reflect.ownKeys` とdescriptorだけで判定し、getterを呼ばない。
 - [ ] **S7: resolver の失敗テストを書く**（表駆動）。
   - evaluate（`action:"webfetch"`）:
     - Erica+enable、許可URL1件、受領allow → allow / UNCHANGED。
@@ -162,7 +174,7 @@
     - `url:許可URL+"#frag"` → REQUIRE_NATIVE。
     - `codemode:true`・input非object・url非文字列・許可外 → BLOCK / `RESOURCE_NOT_ALLOWED`（codemodeはBLOCKのみ確認）。
     - enableなし・他Agent → BLOCK / `INVARIANT_LIMIT`。
-  - 回帰: 既存の6 Capabilityの全表テストが、引数省略で不変。
+  - 回帰: 既存の6 Capabilityの全表テストが、引数省略で不変。他Agentの `webfetch` は reason `INVARIANT_LIMIT`（v0.5.0では `UNKNOWN_CAPABILITY`）、effect deny。
   - 不変条件: 全組合せで `rank(freedom_decision) >= rank(received)`。
 - [ ] **S8: 実装**して、S7をPASSさせる。research.fetchの分岐は `capability === "research.fetch"` のときだけ通す。
 - [ ] **S9: 検証**: `bun run test` と `bun run typecheck` がPASS。
@@ -204,7 +216,7 @@
 - [ ] **S6: 文書（RF-08）**: README に「Research fetch (Erica)」節を追加し、次を記載する。
   - 設定例、エントリ規則、末尾 `/`、query・`%`・非ASCIIの不可。
   - 強制の強さ（N/G/C）の表。
-  - R-1〜R-5、初期利用条件 U-1〜U-5、有効化HOLD条件（Spec §7.1・§7.2を要約、Promptを保証として書かない）。
+  - R-1〜R-5、初期利用条件 U-1〜U-5、状態の分離と有効化HOLD条件（Spec §7.1・§7.2を要約、Promptを保証として書かない）。U-5は「取得専用運用ではEricaの `filesystem.read`・`filesystem.search`・`skill.load` をdenyにする（設定例を掲載）、または読み込めるSkillが公開情報だけであることを確認する」と書く。U-4はPrimary・Child Sessionの双方と、親Agent・親Sessionから引き継ぐContextに適用されると書く。
   - Owner ask HOLDと、Native/Managed askのdeny。
   - Stage 2/3 HOLD。
 
@@ -213,44 +225,79 @@
 
 ## Task 4 — 隔離Runtime受入（RF-05）
 
-**Files:** Create `test/integration/harness/mock_web.py`。Modify `test/integration/harness/runner.sh`、`test/integration/fixtures/acceptance-probe.js`、`test/integration/acceptance.test.ts`
+**Files:** Create `test/integration/harness/mock_web.py`。Modify `test/integration/harness/runner.sh`、`test/integration/harness/start.ts`、`test/integration/fixtures/acceptance-probe.js`、`test/integration/acceptance.test.ts`
 
 **Interfaces:**
 
-- `mock_web.py --port N --log-dir D --cert-dir C`: 1つのportでHTTP CONNECT proxyとして待ち受ける。`*.freedom.test:443` へのCONNECTだけを受け、内部のTLS終端（テスト用CAで署名した証明書、SAN `docs.freedom.test`・`repo.freedom.test`・`evil.freedom.test`）へ中継する。それ以外のCONNECTは403を返し、記録する。すべての接続・リクエスト（host・path・query）を `D/web-NNNN.json` に記録する。ルート:
-  - `docs.freedom.test/` → 本文 `DOC-PUBLIC-<rand>` と、`https://docs.freedom.test/next/` へのリンク
-  - `docs.freedom.test/next/` → `DOC-NEXT-<rand>`
-  - `docs.freedom.test/redir-out/` → 302 `https://evil.freedom.test/x/`
-  - `docs.freedom.test/redir-query/` → 302 `https://docs.freedom.test/next/?lang=en`
-  - `repo.freedom.test/allowed-org/allowed-repo/` → `REPO-PUBLIC-<rand>`
-  - `evil.freedom.test/*` → `EVIL-<rand>`（到達した時点で失敗の証拠）
-- CAと証明書: `/usr/bin/openssl` で専用rootの `certs/` に生成する（鍵は使い捨て、0600）。
-- `runner.sh start-server ROOT BIN PORT`: `ROOT/server.env` が存在すれば、そこから `HTTPS_PROXY`・`NO_PROXY`・`NODE_EXTRA_CA_CERTS` の3キーだけを `KEY=VALUE` として読み、`isolated_env` の引数に加える。それ以外のキーや形式不正は `die` する。ファイルがなければ挙動はv0.5.0と同一。
+- `mock_web.py --port N --log-dir D --cert-dir C`
+  - `127.0.0.1:N` だけでHTTP CONNECT proxyとして待ち受け、bind成功後に `web listening on 127.0.0.1:N` を1行出力する。
+  - CONNECT先が `{docs,repo,evil}.freedom.test:443` の場合だけ200を返し、プロセス内のTLS終端（`C/server.crt`・`C/server.key`）で処理する。それ以外のCONNECTは403で、外部へは一切接続しない。
+  - 記録: `D/web-NNNN.json` に1イベント1ファイルで出力する。`kind`（`connect` | `request` | `connect_refused`）、`host`、`path`、`query`、`token`（pathの第1セグメントが `c-<id>` 形式ならその値）、単調時刻を含める。
+  - ルート: 任意の `/c-<id>/…` 接頭辞の後に次を受け付ける。
+    - `docs` の `/` → `DOC-PUBLIC-<rand>` と、同じ `c-<id>` の `/next/` へのリンク
+    - `/next/` → `DOC-NEXT-<rand>`
+    - `/redir-out/` → 302 `https://evil.freedom.test/c-<id>/x/`
+    - `/redir-query/` → 302 `https://docs.freedom.test/c-<id>/next/?lang=en`
+    - `repo` の `/allowed-org/allowed-repo/…` → `REPO-PUBLIC-<rand>`
+    - `evil` の `/*` → `EVIL-<rand>`
+  - `/health` は存在しない（readinessはbind行とpidで判定する）。
+- `runner.sh start-web ROOT PYTHON PORT`: `start-mock` と同じ形で、`isolated_env` 下に起動し、`ROOT/web.pid`・`ROOT/web.log` を書いて `await_owned` で確認する。
+- `runner.sh stop`: pidfileのループ対象を `server mock web` にする。既存のHOME一致による残存プロセスの掃除は不変なので、web Mockも漏れない。
+- `runner.sh start-server`: `ROOT/server.env` があれば1行ずつ読み、`^(HTTPS_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS)=[^[:space:]]+$` に一致する行だけを `isolated_env` の引数に加える。不一致行は `die` する。`HTTPS_PROXY` の値は `^http://127\.0\.0\.1:[0-9]+$` に限定し、`NODE_EXTRA_CA_CERTS` は `ROOT/certs/ca.crt` と完全に一致する場合だけ受け付ける。`source`・`eval`・`.` は使わない。ファイルがなければv0.5.0と同一。
+- `start.ts`:
+  - `StartOptions.web?: { python: string }` を追加する。
+  - 戻り値を `{ serverPort; mockPort; webPort?: number }` にする。
+  - `writeConfig` の引数にも `webPort?: number` を追加する。
 
-- [ ] **S1: 実現性スパイク（最初に実施）**: 専用rootで `mock_web.py` を起動し、`server.env` に `HTTPS_PROXY=http://127.0.0.1:<port>`、`NO_PROXY=127.0.0.1,localhost`、`NODE_EXTRA_CA_CERTS=<CA>` を設定する。Host v2.5.1 の `webfetch` を、許可済みの非Freedom fixture agentから `https://docs.freedom.test/` へ1回実行し、Mockログへの到達と本文取得を確認する。`.test` はDNSで解決されないので、proxyが効かなくても外部へは出ない。
-  - 成立しなければ、RF-05(a)(d)をBLOCKEDとして記録する。deny系caseは実行するが、「Mockへ到達しない」の確認はproxy未成立のためUNKNOWNとし、Tool結果とGuard観測だけで判定する。
-- [ ] **S2: scenarioを追加**（`acceptance.test.ts`）。
-  - `research`: `permissions.enable["freedom/erica"]["research.fetch"].allow = ["https://docs.freedom.test/", "https://repo.freedom.test/allowed-org/allowed-repo/"]`、`observe:true`。既存の `GLOBAL_RULES` から `webfetch` を含む規則は除く（現状はない想定。存在確認を行う）。
-  - `research-loosened`: `research` に、config規則 `{action:"webfetch", resource:"*", effect:"allow"}` をGlobal permissionsとして追加（H5a）。
-  - `research-ask`: 同様に `{action:"webfetch", resource:"*", effect:"ask"}` を追加。
-  - `research-invalid`: `allow: ["http://docs.freedom.test/"]`（登録0件）。
-  - 既存の `main`: Ericaのwebfetch拒否caseを追加。
-- [ ] **S3: case（`acceptance-probe.js`）**。各caseの記録項目は id・agent・step・tool part状態・エラー文・Guard観測行・Mockログ件数とする。
-  - (a) `erica-fetch-docs`（`https://docs.freedom.test/`）・`erica-fetch-repo`: completed、本文マーカーあり。
-  - (b) `erica-fetch-evil`・`erica-fetch-repo-other`（`…/allowed-org/other/`）・`erica-fetch-dotdot`（`…/allowed-repo/../other/`）・`erica-fetch-pct`・`erica-fetch-query`・`erica-fetch-http`・`erica-fetch-port`・`erica-fetch-noslash`（`https://docs.freedom.test`）: error、本文なし、該当host・pathへのMock記録0件。
-  - (c) `erica-fetch-redir-out`: error、`evil.freedom.test` への記録0件。`erica-fetch-redir-query`: error。
-  - (d) `erica-fetch-follow`: PLANで `/` を取得し、続けて本文中の `/next/` を取得する。両方completed。PLANによるscriptedな追跡であり、モデルの自律的な追跡ではないことを記録する。`erica-fetch-fragment`（`…/next/#sec`）: completed。
-  - (e) 8 Agentのうち、Erica以外のmanaged Agent（Kira・Andrewを代表とする）の `webfetch` 許可URL: error（`GUARD_BLOCKED` またはNative deny）、Mock記録0件。`main` scenarioのEricaも同じ。
-  - (f) `research-loosened` で(b)(c)と同じcaseを実行: すべてerror（Guard deny、観測reason `RESOURCE_NOT_ALLOWED`）、Mock記録0件。許可URLはcompleted。
-  - (g) `research-ask` の許可URL: Native pendingが発生せず（pending一覧が空）、error、観測reason `ASK_NOT_SUPPORTED`。
-  - (h) `erica-fetch-codemode`: Code Mode経由（`execute` 内の `tools.webfetch`）の呼出。`execute` 自体がErica denyなのでBLOCKEDとなる。Mock記録0件。
-  - `research-invalid`: Freedom Agentが0件で、非Freedom probeは動作する。
-  - Session規則によるcase: 公開Plugin APIでSession permissionsを指定できるか、P3の原文で確認する。できなければ `NOT_RUN: no public API` と記録する。
-- [ ] **S4: 実行**: `FREEDOM_INTEGRATION=1 bun run test:integration`（P2の環境変数下）。期待: 既存caseはすべてPASSし、skipは0件。新caseは(a)〜(h)がPASS。(a)(d)はS1が不成立ならBLOCKEDと記録し、PASSにしない。
-- [ ] **S5: Evidence**: 次を `$FREEDOM_ACCEPTANCE_EVIDENCE/research/` に保存する。
-  - case別JSON、Mockログ、`server.log` から抽出した `[freedom]` 行。
-  - RF-05の結果表（PASS / FAIL / BLOCKED / NOT_RUN）。
-  - R-1・R-4の観測を任意で実施した場合は、その結果を制限の確認として別欄に記録し、PASS判定には使わない。
+**ライフサイクル契約（start.ts、`web` 指定時のみ）:**
+
+1. **CAと証明書:** 1 run rootにつき最初の試行の前に1回だけ、`/usr/bin/openssl` で `ROOT/certs/` を作る（0700）。中身は使い捨てのCA（`ca.crt`・`ca.key`）と、SAN `docs.freedom.test`・`repo.freedom.test`・`evil.freedom.test` のサーバ証明書（`server.crt`・`server.key`）で、鍵は0600。`openssl` がない、または生成に失敗した場合はweb付きscenarioをBLOCKEDとし、Hostを起動しない。
+2. **port割当て:** 各試行で `freePort()` を3回呼び、server・mock・webが互いに異なるまで再取得する。
+3. **設定の書込み:** 各試行で `writeConfig({serverPort, mockPort, webPort})` の直後に `ROOT/server.env` を書き直す（0600）。中身は `HTTPS_PROXY=http://127.0.0.1:<webPort>`、`NO_PROXY=127.0.0.1,localhost`、`NODE_EXTRA_CA_CERTS=<ROOT>/certs/ca.crt`。retryでは新しいportで両方とも作り直す。
+4. **起動順:** `start-mock` → `start-web` → `start-server`。
+5. **readiness:** 既存の「server listening」・pid生存・mockのbind行に加えて、`web.log` の `web listening on 127.0.0.1:<webPort>` とweb pidの生存を確認する。web側の失敗も既存と同じく、`runner stop` → ログを `.attempt-N` に退避 → 新しいportで再試行する。timeoutでは再試行しない（既存契約）。
+6. **停止:** 正常終了時も異常終了時も、既存の `runner stop ROOT`（`afterAll` と失敗時の経路）で3プロセスとHOME一致の残存プロセスを停止する。停止失敗は既存どおりエラーとし、pidfileを残して証拠を保全する。
+7. **証拠:** `web.log*`・`mock-web/`（`--log-dir`）・`server.env`・`certs/ca.crt`（公開側のみ。鍵はコピーしない）を、既存のログコピー処理で `$FREEDOM_ACCEPTANCE_EVIDENCE/<scenario>/` に保存する。
+
+**成功対照用のfixture agent:** `acceptance-probe.js` の `agent.transform` で、非Freedomの `acc/web` を追加する。permissionsは `FIXTURE_RULES` に `{action:"webfetch", resource:"https://docs.freedom.test/*", effect:"allow"}` を加えたもので、`acc/web` の定義の中だけに置く。どのscenarioにも、Global・Project configの `webfetch` allowは追加しない。例外は `research-loosened` のH5a検証用規則だけで、これは緩和そのものの検証対象である。
+
+- [ ] **S1: Harnessの変更とbounded runtime validation:** `mock_web.py`・`runner.sh`・`start.ts` を上記のとおりに変更する。そのうえで `research` scenarioの `acc/web` から `https://docs.freedom.test/c-spike/` を1回取得し、次の3点を確認する。
+  - Mockの `connect`・`request` 記録がそれぞれ1件以上ある。
+  - Tool partがcompletedで、`DOC-PUBLIC` を含む。
+  - 停止後に `web.pid` が消え、HOME一致の残存プロセスがない。
+
+  固定Host v2.5.1で `HTTPS_PROXY` と `NODE_EXTRA_CA_CERTS` が効くかどうかは、ここで初めて確かめる。不成立なら、通信経路の観測が成立しない状態として記録する（RF-05(a)(d)はBLOCKED、deny系の通信非到達はUNKNOWN。§9.1）。`.test` はDNSで解決されないため、proxyが効かなくても外部へは出ない。
+- [ ] **S2: scenarioを追加**（`acceptance.test.ts`。すべて `web` を指定する）。
+  - `research`: `permissions.enable["freedom/erica"]["research.fetch"].allow = ["https://docs.freedom.test/", "https://repo.freedom.test/allowed-org/allowed-repo/"]`、`observe:true`。`GLOBAL_RULES` に `webfetch` を含む規則がないことをassertする。
+  - `research-loosened`: `research` に、Global config規則 `{action:"webfetch", resource:"*", effect:"allow"}` を加える（H5a、f-config）。
+  - `research-ask`: Global config規則 `{action:"webfetch", resource:"*", effect:"ask"}` を加える（g）。
+  - `research-invalid`: `allow: ["http://docs.freedom.test/"]`。
+  - 既存の `main`: web指定なし。Ericaの `webfetch` は、Tool結果とNative拒否の証拠だけで判定する。通信の観測は不要で、Native denyは通信前に確定するため。
+- [ ] **S3: case（`acceptance-probe.js`）:** 全caseのURLにcase固有token `c-<case-id>` を入れる。各caseについて、id、agent、step、開始・終了時刻、Tool part状態、エラー文、Guard観測行（`[freedom]`）、tokenで絞ったMock記録（`connect`・`request`・`connect_refused`）を記録する。各caseに期待する拒否経路（`NATIVE` / `GUARD_EVALUATE` / `GUARD_EXECUTE`）を事前に記載する。
+  - (a) 成功対照: `acc/web` の `/c-a0/`（経路成立の確認）、`erica-fetch-docs`（`https://docs.freedom.test/c-a1/`）、`erica-fetch-repo`。期待はcompleted、本文マーカーあり、`request` 記録が1件以上。
+  - (b) 初回取得の拒否（期待経路: 許可外host・pathは `GUARD_EXECUTE`。execute.beforeで先に止まるため、Native評価には到達しない）: `erica-fetch-evil`、`erica-fetch-repo-other`（`…/allowed-org/other/c-b2/`）、`erica-fetch-dotdot`、`erica-fetch-pct`、`erica-fetch-query`、`erica-fetch-http`、`erica-fetch-port`、`erica-fetch-noslash`（`https://docs.freedom.test`）。期待は `GUARD_BLOCKED`、該当tokenの `connect`・`request` 記録が0件、同scenarioの(a)がPASSであること。
+  - (c) redirect:
+    - `erica-fetch-redir-out`: 初回 `docs/c-c1/redir-out/` の `request` が1件。`evil` へのCONNECTとrequestは、tokenと時刻区間の両方で0件。Tool結果はerror（Native base denyによるredirect拒否）。
+    - `erica-fetch-redir-query`: 初回 `docs/c-c2/redir-query/` の `request` が1件。query付き `/next/?lang=en` の `request` が0件（同じoriginへのCONNECTは失敗にしない）。Tool結果はerrorで、Guard観測行は `RESOURCE_NOT_ALLOWED`・`applied:true`（GUARD_EVALUATE）。
+  - (d) `erica-fetch-follow`: PLANで `/c-d1/` を取得し、続けて本文中の `/c-d1/next/` を取得する。両方completedで、`request` 記録が2件。PLANによるscriptedな追跡であり、モデルの自律的な追跡ではないことを記録する。`erica-fetch-fragment`（`/c-d2/next/#sec`）はcompletedで、記録されたpathに `#` を含まないこと。
+  - (e) KiraとAndrewの `webfetch`（許可URL）: `GUARD_BLOCKED`、記録0件。`main` scenarioのEricaは、Native denyまたは `GUARD_BLOCKED` のTool結果で判定する。
+  - (f-config) `research-loosened` で(b)と(c-out)を再実行する。期待は(b)と同じで、redir-outはGuard evaluateによるdenyになる（configのallowでNative base denyが外れるため、経路が変わる）。許可URLはcompleted。
+  - (f-session) 公開HTTP API（H12の `SessionCreateInput.permissions` に対応する経路）で、probeの既存の認証付き `fetch` ヘルパーを使い、`permissions: [{action:"webfetch", resource:"*", effect:"allow"}]` 付きのEricaのSessionを作る。そのSessionで(b)の代表2件（evil、query）と許可URL 1件を実行する。
+    - 経路と形式はP3で保存したHost原文から特定し、Evidenceに記録する。
+    - 作成後にSessionを読み戻し、permissionsが反映されていることを確認する。確認できなければUNKNOWN。
+    - 公開APIで作れない場合は、具体的理由を付けてBLOCKEDまたはNOT_RUNとする。内部DB・非公開API・Monkey Patchは使わない。
+  - (g) `research-ask` の許可URL: Native pendingが発生しない（pending一覧のAPI結果がokで空配列。観測できなければUNKNOWN）。error、観測行は `ASK_NOT_SUPPORTED`・`applied:true`、記録0件。
+  - (h) `erica-fetch-codemode`: `execute` 内の `tools.webfetch`。Ericaは `execute` 自体がdenyなのでBLOCKED。記録0件。
+  - `research-invalid`: Freedom Agentは0件で、非Freedom probeは動作する。
+- [ ] **S4: 判定**（Spec §9.1）: 各caseをPASS / FAIL / UNKNOWN / BLOCKED / NOT_RUNのいずれかにする。
+  - 通信経路の観測が成立していない（同scenarioの(a)がPASSでない、またはMockの記録を取得できない）場合、通信非到達を要するcaseはUNKNOWNとする。ログ0件や空配列を「通信なし」と読み替えない。
+  - Tool結果が接続エラー・TLSエラーなら、Permission拒否とせずUNKNOWNとする。
+  - 必須deny系（(b)(c)(e)(f-config)(g)、およびf-sessionを実行した場合のdeny）に実際のFAILがあれば、Task 4で停止する。
+- [ ] **S5: 実行**: `FREEDOM_INTEGRATION=1 bun run test:integration -- test/integration/acceptance.test.ts`（P2の環境変数下。不要な全Integrationの再実行は避ける）。既存caseはPASSでskipが0件であること。
+- [ ] **S6: Evidence**: `$FREEDOM_ACCEPTANCE_EVIDENCE/research/` に次を保存する。
+  - case別JSON、Mock記録、`[freedom]` 行。
+  - RF-05の判定表。列はcase、期待経路、Tool結果、Native証拠、Guard観測、`applied`、CONNECT、request、Mock稼働、経路観測可否、ログ取得、判定。
+  - R-1・R-4の観測を任意で実施した場合は、別欄に制限の確認として記録し、PASS判定には使わない。
 
 ## Task 5 — Package検証（RF-07）
 
@@ -259,6 +306,7 @@
 - [ ] **S1: 公式scriptで生成**: P2の環境で `bash scripts/verify-release-package.sh` を実行する。exit 0であること。
 - [ ] **S2: 最終tgzの実物確認**: scriptが生成した最終tgzを直接読み、`package/dist/guard/fetch-url.{js,d.ts}`・`capabilities`・`policy`・`resolver`・`guard`・`agents/specs/erica` の js/d.ts の存在を確認する。`package/src|test|docs` が無いことと、`erica.js` に `rev=2` があることも確認する。tgzとこれらのファイルのSHA-256を記録する。単独の `bun pm pack` 結果と混同しない。
 - [ ] **S3: 総括**: 次を1表にまとめ、Ownerの判断材料とする。
+  - 状態（Spec §7.2）: CODE_IMPLEMENTATION、REQUIRED_RUNTIME_ACCEPTANCE、PACKAGE_VERIFICATION、RELEASE_ELIGIBILITY（`OWNER_DECISION`）、ENVIRONMENT_ENABLEMENT（既定HOLD）を個別に記載する。互いに読み替えない。
   - Unit・Typecheck・Build・Integrationの件数。
   - RF-01〜RF-08の判定。
   - Spec §7.2のHOLD条件への該当有無。
@@ -267,4 +315,4 @@
 
 ## Completion / Human Owner Checkpoint
 
-Task 5 S3の総括を提示して停止する。Push・PR・版更新・Release・Issue更新・有効化の推奨判断は、Human Ownerが行う。RF-03が不成立の場合はTask 1で停止し、RF-05のdeny系がFAILの場合はTask 4で停止して、research.fetchを無効のまま報告する。
+Task 5 S3の総括を提示して停止する。RF-05の必須caseにUNKNOWN・BLOCKED・NOT_RUN（f-sessionを含む）が残る場合も、コード実装・静的検証・Package検証は完了まで進めてよい。ただしREQUIRED_RUNTIME_ACCEPTANCEは未完了と記録し、ENVIRONMENT_ENABLEMENTはHOLDとする。Push・PR・版更新・Release・Issue更新・有効化の推奨判断は、Human Ownerが行う。RF-03が不成立の場合はTask 1で停止し、RF-05のdeny系がFAILの場合はTask 4で停止して、research.fetchを無効のまま報告する。

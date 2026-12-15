@@ -1,6 +1,7 @@
 # Freedom research.fetch（Erica Stage 1）設計書
 
-- Revision: R0.2.0 / As-of: 2026-12-15 JST
+- Revision: R0.2.1 / As-of: 2026-12-15 JST
+- R0.2.1 限定補正（文書設計段階の最終補正）: F-002 skill.load・継承Context / F-004 HTTPS Mock（計画側） / F-005 RF-05拒否証拠契約 / F-006 RF-05(f)分離・状態分離・H12 / F-007 allow配列解析。F-001・F-003の内容は維持。方式・採択事項は不変
 - R0.2.0 限定補正: F-001 Guard限定制限とR-4・RF-03正規表現フラグ / F-002 初期利用条件・有効化HOLD条件 / F-003 Owner ask HOLDとNative/Managed askの区別 / H5a Global・Project・Agent設定規則のappend（方式・採択事項は不変）
 - Repository: `yohi/freedom`
 - Baseline: v0.5.0 / master `fa7b97b7a53667084fb51965c1692e174c55979f`
@@ -78,6 +79,7 @@ Owner採択事項: 許可リスト内 allow / それ以外 deny の2値。askに
 | H4 | `Wildcard.match(input, pattern, ignoreCase)`: 入力の `\` を `/` に置換。パターンも `\` を `/` に置換後、`.+^${}()\|[]\` をエスケープし、`*` → `.*`、`?` → `.`、末尾の「空白＋`.*`」→「`(`＋空白＋`.*)?`」に変換し、`new RegExp("^" + p + "$", ignoreCase ? "si" : "s")` で照合。`ignoreCase` は `ignoresCase(action, …)` が決め、`webfetch`（path action以外）では `process.platform === "win32"` のときだけtrue。従ってLinuxでは**フラグ `s`**（`.` が改行にも一致、大文字小文字を区別）。`?` をリテラルとして書く手段はない | `util/wildcard.ts`, `permission/policy.ts` L20–21 |
 | H5 | `base = fromRules(agent.permissions, session.permissions)` を last-match-wins で評価。**Session規則はAgent規則より後に置かれ、Agentのdenyを緩和できる**（TUI autoaccept等の経路を含む） | `permission.ts` L229–234, `permission/policy.ts` |
 | H5a | Global・Project・Agent別のconfig permissionsは、Plugin（Freedom）が設定したAgent permissionsの**後ろにpush**される。従ってconfigの `webfetch` allow/ask規則もAgentのdeny（危険形denyを含む）を緩和できる | `config/plugin/agent.ts` L64–102 |
+| H12 | 公開SDK型 `SessionCreateInput` / `SessionUpdateInput` に `permissions?: Permission.Ruleset` がある。Harnessから利用できること、Runtimeで規則が反映されることは未実証 | `packages/client/src/effect/api/api.ts` L157–205 |
 | H6 | `evaluateAll(base)` が deny なら evaluate hook を呼ばずに deny で確定（**合成後のbase deny**は後段hookで覆らない）。Managed Policy の deny もhook前に確定 | `permission.ts` L248–254 |
 | H7 | 保存承認（"always"）は `fallback` で、baseが **ask** の場合のみ適用。保存はproject単位でAgent非依存。`webfetch` の保存単位は `Permission.site(url)` = origin全体 | `permission.ts` L138–149, L217–257 |
 | H8 | evaluate hookは登録順に同じeventへ逐次適用され、後段hookがeffectを変更できる。`assertNotDenied` もevaluate hookを通る | `plugin/hooks.ts`, `permission.ts` L381–385 |
@@ -131,7 +133,13 @@ FreedomのGuard（evaluate hook）が第二層として働くが、後段hookに
   - hostの最終ラベルが英字のみ（IPv4リテラル・数値hostを除外）。
   - hostが `localhost`、`*.localhost`、`*.local`、`*.internal`、`*.home.arpa`、`*.lan`、`*.intranet`、`*.corp` でない。
 - `agents["freedom/erica"].capabilities["research.fetch"]` など、restrict-only側にresearch.fetchを書くとinvalid。restrict-only契約で受け付けるのは従来の6 Capabilityのみ（v0.5.0と同一）。
-- 既存規則（plain data object、own data property、accessor不実行、prototypeキー拒否、deep freeze、起動時snapshot、raw非保持）を `enable` 配下にも適用する。
+- 既存規則（plain data object、own data property、accessor不実行、prototypeキー拒否、deep freeze、起動時snapshot、raw非保持）を `enable` 配下のobjectにも適用する。object用の既存 `plainEntries` 契約は変更しない。
+- `allow` 配列の解析（F-007）。次をすべて満たさなければinvalid。
+  - `Array.isArray` が真で、要素数が1〜32。
+  - own keysが `"0"`〜`"length-1"` の各index（data property、enumerable）と、Array固有の `length` だけ。それ以外の独自プロパティ（文字列キー・Symbolキー）、accessor（getterを実行しない）、疎配列の穴があればinvalid。
+  - 各要素はdescriptorの `value` から取得し、文字列であり、重複がなく、URL Prefix条件を満たす。
+  - 結果は新しい配列へコピーしてfreezeする。raw配列は保持・変更しない。エラーに入力値を含めない。
+  - Proxy等、既存設計で保証対象外の特殊入力まで保証範囲を広げない。
 - invalidは既存どおり設定全体を拒否し、Agent/Guardを登録しない。部分適用・silent fallbackはしない。
 - エラー文言とログに許可リストの文字列そのものを含めない（固定語彙のみ）。
 
@@ -268,24 +276,35 @@ Freedomはこれらを検査せず、条件を満たしたことを証明しな�
 | U-1 信頼できるPlugin | Freedom以外に `permission` evaluate / `tool` execute.before hookを登録するPluginがない。または、そのPluginがeffectを緩めず、Ericaの `webfetch` のtool/inputを書き換えないことをOwnerが確認している | R-1, R-4 |
 | U-2 Session Policy・config規則 | Ericaを使うSession（Primary・Child）に、`webfetch` をallow/askにするSession規則がない（自動承認モード・SDKで作るSessionの規則を含む）。Global・Project・Agent別configのpermissionsに、`webfetch` または `*` をallow/askにする規則がない（H5a）。Ericaの `webfetch` の承認で "always" を選ばない。既存の保存承認に、許可リスト内のoriginへの不要な承認がない | R-1, R-5 |
 | U-3 通信環境 | DNS・`/etc/hosts`・proxy設定が信頼できる。TLS検証を無効化しておらず、信頼できない追加CAがない | R-2 |
-| U-4 公開情報のみのContext | Ericaへ渡す依頼・会話・添付に秘密情報・非公開データ・個人/Workアカウントのデータを含めない | R-3 |
-| U-5 機密ファイルへのアクセス制限 | 次のいずれかを満たす。(a) 既存restrict-only設定でEricaの `filesystem.read`・`filesystem.search` をdenyにし、取得専用で使う。(b) Ericaが読めるworkspaceに秘密・Credential・非公開データがないことを確認し、`.env` 系のask（既定）を承認しない。既定のgrep/globは `.env` の内容にも到達し得るため、(b) ではask拒否だけに頼らない | R-3 |
+| U-4 公開情報のみのContext | Primary Session・Child Sessionの双方で、Ericaへ渡す依頼・会話・添付、および親Agent・親Sessionから引き継がれるContextに、秘密情報・非公開データ・個人/Workアカウントのデータを含めない | R-3 |
+| U-5 非公開情報への取得経路の制限 | 次のいずれかを満たす。(a) 取得専用運用: 既存restrict-only設定でEricaの `filesystem.read`・`filesystem.search`・`skill.load` をdenyにする。(b) Ericaが読めるworkspaceに秘密・Credential・非公開データがなく、かつEricaが読み込めるSkillが公開情報だけを含むことを確認し、`.env` 系のask（既定）を承認しない。既定のgrep/globは `.env` の内容にも到達し得るため、(b) ではask拒否だけに頼らない。いずれもPrimary・Child Sessionの双方に適用する | R-3 |
 
-U-5は既存の制限機能と運用で満たす。汎用Resource Protection・独自sandboxは導入しない（#15のBacklogに残す）。
+U-4・U-5は既存restrict-only機能と運用条件で満たす。許容する情報取得経路は、(a) では取得したWeb資料・Ericaへ明示的に渡したContext・`interaction.question` の回答に限られ、(b) ではこれに確認済みのworkspaceとSkillが加わる。PromptはこれらのF-002条件の代替でも漏洩防止の保証でもない。汎用Resource Protection・独自sandboxは導入しない（#15のBacklogに残す）。
 README・CHANGELOGに7.1と7.2を記載し、これらを満たさない環境での利用を「保証対象外」と明記する。
 
-### 7.2 有効化HOLD条件
+### 7.2 状態の分離と有効化HOLD条件（F-006）
 
-次のいずれかに当たる場合、research.fetchは有効化しない（Freedomの既定は無効のまま出荷する）。
+次の5状態を独立に管理し、互いに読み替えない。
 
-- RF-03で反例が残り、URL Prefixの許容形式を縮小しても解消できない（製品全体のHOLD）。
-- RF-05のdeny系case（許可外host・path、危険形、redirect、他Agent、Session緩和）のいずれかがFAILまたは未実行（製品全体のHOLD）。
-- 固定Host v2.5.1以外で運用する（H1〜H11の再確認が済むまでHOLD）。
-- 7.1のいずれかを確認できない環境（その環境でのHOLD。Ownerの判断）。
-- 非対話実行に、人間による毎回の承認を前提とした運用を求める場合（Freedomはaskを提供しないため対象外）。
+| 状態 | 意味 | 判定者 |
+| --- | --- | --- |
+| CODE_IMPLEMENTATION | 製品コードとUnit/Typecheck/Buildの完了 | 実装者（証拠付き） |
+| REQUIRED_RUNTIME_ACCEPTANCE | RF-05の必須caseすべてがPASS | 実装者（§9.1の証拠契約） |
+| PACKAGE_VERIFICATION | RF-07の成功 | 実装者 |
+| RELEASE_ELIGIBILITY | 版更新・公開の可否 | Human Ownerのみ |
+| ENVIRONMENT_ENABLEMENT | 通常環境での有効化の可否 | Human Ownerのみ（既定HOLD） |
 
-RF-05の成功対照（a）(d)だけがBLOCKEDの場合は、deny系の受入が揃っていればコードは出荷できる。
-ただし有効化を推奨する根拠は不足と記録し、Ownerが判断する。
+停止・HOLDの規則:
+
+- RF-03で反例が残り、URL Prefixの許容形式を縮小しても解消できない → 実装を停止し、research.fetch全体をHOLDにする。
+- RF-05の必須deny系case（(b)(c)(e)(f-config)(g)、およびf-session実行時のdeny）で実際のFAILを観測した → 停止し、research.fetch全体をHOLDにする。
+- RF-05の必須caseのいずれかがUNKNOWN・BLOCKED・NOT_RUN（f-sessionを含む）→ REQUIRED_RUNTIME_ACCEPTANCEは未完了。コード実装・静的検証・安全に実施できるPackage検証は継続してよいが、ENVIRONMENT_ENABLEMENTはHOLDとする。
+- 成功対照（a）(d)だけがBLOCKED → deny系がPASSならコードとPackageは完成扱いにできる。ただし有効化を推奨する根拠は不足と記録する。
+- 固定Host v2.5.1以外で運用する → H1〜H12の再確認が済むまでENVIRONMENT_ENABLEMENTはHOLD。
+- 7.1のいずれかを確認できない環境 → その環境でのENVIRONMENT_ENABLEMENTはHOLD（Ownerの判断）。
+- 非対話実行に、人間による毎回の承認を前提とした運用を求める → 対象外（Freedomはaskを提供しない）。
+
+RELEASE_ELIGIBILITYは実装者が決めない。上記のいずれの状態からも、Release可否を自動的に導かない。
 
 ## 8. #14・#15から取り込む要件（research.fetch限定）
 
@@ -301,7 +320,7 @@ RF-05の成功対照（a）(d)だけがBLOCKEDの場合は、deny系の受入が
 | RF-02 | 投影: enableなしでは8 Agentの規則がv0.5.0と完全一致。enableありではEricaのみ、baseline prefixを保ったうえで末尾に§6.2の規則が固定順で並ぶ |
 | RF-03 | 境界性質: Host v2.5.1の `Wildcard.match` 写し（H4のとおり、入力・パターンの `\` → `/` 置換、エスケープ対象、`*`→`.*`、`?`→`.`、末尾の「空白＋`.*`」の変換、`^…$`、`webfetch` のLinux既定であるフラグ `s`。比較のため `si` も実行し、差異を記録）と実 `URL` によるコーパス・プロパティテストで、§6.2の性質の反例0件。写しはHost原文と1行ずつ対応させ、原文の行番号を記録する。コーパスには `..`、`%2e`、`\`、tab/LF/CR、末尾制御文字、`?` 直後の `..`、`@`、port、大文字、末尾dot、IDNを含める |
 | RF-04 | Guard: `fetchURLAllowed` と、resolver（evaluate / execute.before）の全分岐（Erica/他Agent/未識別/非Freedom/衝突撤去、enable有無、受領値allow/ask（許可内外ともdeny）/deny/未知、resources 0件・複数件・混在、codemode、input不正）。緩和しないことを確認 |
-| RF-05 | 隔離実Host（OpenCode v2.5.1、対話実行）: (a) 成功対照として、許可prefix内のURLを取得できる（隔離HTTPS Mock）。(b) 許可外host・許可外path・`..`・`%`・query・http・portへの初回取得がdenyされ、Mockに到達しない。(c) 許可内→許可外へのredirectがdenyされ、遷移先Mockに到達しない。(d) 取得本文中のリンクを許可内で追跡できる。(e) 他Agentはwebfetch拒否のまま。(f) config規則（H5a）で `webfetch * allow` を加えた場合も、許可外・危険形・queryがGuardによりdenyされる（後段hookなしの条件で）。Session規則での同等caseは、公開Plugin APIでSession permissionsを設定できる場合に追加し、できなければ未実行と記録する。(g) config規則で `webfetch * ask` を加えた場合、許可内URLでも承認要求が出ずdenyされる。各caseで入力・実行主体・期待effect・Tool結果・Mock到達ログを追跡可能にする |
+| RF-05 | 隔離実Host（OpenCode v2.5.1、対話実行）: (a) 成功対照として、許可prefix内のURLを取得できる（隔離HTTPS Mock）。(b) 許可外host・許可外path・`..`・`%`・query・http・portへの初回取得がdenyされ、Mockに到達しない。(c) 許可内→許可外へのredirectがdenyされ、遷移先Mockに到達しない。(d) 取得本文中のリンクを許可内で追跡できる。(e) 他Agentはwebfetch拒否のまま。(f-config・必須) Global/Project/Agent config規則（H5a）で `webfetch * allow` を加えた場合も、許可外・危険形・queryがGuardによりdenyされる（後段hookなしの条件で）。(f-session・原則必須) 公開SDK/HTTP API（H12）で作成または更新したSessionの permissions で `webfetch * allow` を加えた場合も、同じくGuardによりdenyされる。型定義の存在だけでPASSにしない。公開APIで成立しなければ具体的理由を付けてBLOCKEDまたはNOT_RUNとする。Host内部DBの直接操作・非公開API・Monkey Patchで成立させない。(g) config規則で `webfetch * ask` を加えた場合、許可内URLでも承認要求が出ずdenyされる。各caseは§9.1の証拠契約で判定する |
 | RF-06 | 観測: `observe:true` で `research.fetch` / `RESOURCE_NOT_ALLOWED` / `ASK_NOT_SUPPORTED` が固定語彙で出力され、URL・host・pathを含まない |
 | RF-07 | 既存Unit/Typecheck/Build/Integration（非skip）/Package成功。tgzの新規・変更モジュールのjs/d.ts、SHA-256を記録 |
 | RF-08 | 文書: README・CHANGELOGで、強制の強さ（N/G/C）、R-1〜R-5、初期利用条件（§7.1）、有効化HOLD条件（§7.2）、Owner ask HOLDとNative/Managed askのdeny、Stage 2/3 HOLDを明記。Promptを保証として書かない。誇張しない |
@@ -310,6 +329,36 @@ RF-05(a)の成功対照は、外部ネットワークを使わずに作る。bui
 （`NODE_EXTRA_CA_CERTS` 等）、proxy経由の名前解決回避を組み合わせる。成立しなければRF-05(a)(d)をBLOCKEDとし、
 deny系（Mockへ到達しないことの確認）とは区別して報告する。未確認をPASSにしない。
 実ネットワークへの取得は受入に含めない（別Owner判断）。
+
+### 9.1 RF-05の証拠契約（F-005）
+
+caseごとに次を区別して記録する: Tool partの結果、Native拒否の証拠、Freedom Guardの判断（観測行）、Guard判定の適用結果（`applied`）、CONNECTの試行、HTTPSリクエストの到達（host・path・query）、HTTPS Mockの稼働状態、通信経路の観測可能性（同scenarioの成功対照が成立しているか）、ログ取得の成否。
+
+拒否経路別に必要な証拠:
+
+| 拒否経路 | 必要な証拠 |
+| --- | --- |
+| Native base deny | Native拒否を示すTool結果（`Permission denied: webfetch` 相当）またはそれに対応する観測、拒否対象への未到達、同scenarioの成功対照による通信経路の成立。evaluate hookより前に確定するため、Guard evaluate観測行がないことはFAILにしない |
+| Guard evaluate | 対象Agent・capability・reason・effectが対応する観測行、`applied:true`、Tool結果、拒否対象への未到達 |
+| Guard execute.before | `GUARD_BLOCKED` またはそれに対応する拒否結果、対象AgentとToolの対応、拒否対象への未到達 |
+| 通信障害 | Permission拒否として扱わない（Tool結果が接続エラー・TLSエラー等なら、そのcaseはUNKNOWN） |
+
+Redirectの証拠:
+
+- 許可originから別originへのredirect: 初回の許可URLへのHTTPSリクエストが到達していること。禁止originへのCONNECTとHTTPSリクエストを区別して記録し、どちらも0件であること。
+- 同一origin内のquery付きredirect: 初回の許可URLへの到達。query付き遷移先へのHTTPSリクエストが0件であること。同じoriginへのCONNECTがあること自体は失敗にしない。
+
+caseの分離: 各caseのURLにcase固有のpath tokenを含め、Mockの記録をcase開始・終了時刻の区間とtokenの両方で対応付ける。他caseの記録と混同しない。
+
+判定:
+
+- PASS: 必要な観測がすべて成立し、期待結果と一致した。
+- FAIL: 期待外の通信・権限逸脱・期待外のTool結果を実際に観測した。
+- UNKNOWN: 実行したが、必要な証拠を取得または観測できなかった。
+- BLOCKED: 実行前提が成立せず、実行できなかった。
+- NOT_RUN: 実行しなかった。
+
+観測不能を空配列・ログ0件・通信なしとして扱わない。通信経路の観測が成立していない場合、Tool結果だけで通信拒否をPASSにしない。
 
 R-1〜R-5は受入対象外の既知制限として記録し、PASS扱いにしない。後段hookによる緩和（R-1、R-4）は、隔離環境で緩和するhookを登録して「回避され得ること」を観測してもよいが、その結果は制限の確認であり、PASS条件ではない。
 
@@ -325,4 +374,5 @@ R-1〜R-5は受入対象外の既知制限として記録し、PASS扱いにし�
 - 本Taskは設計書と実装計画の提示で終了し、Human Ownerの実装判断地点で停止する。
 - 実装は原則1ローカルCommit。Push/PR/Merge/Release、Portal・dotfiles-ai変更、Upstream投稿、Issue更新・閉鎖は別承認。
 - RF-03で反例が解消できない場合は、URL Prefixの許容形式を縮小する（§6.2）。それでも成立しなければresearch.fetch全体をHOLDとし、無効のまま出荷可能な状態を保つ。
+- RF-05の必須deny系に実際のFAILがあれば停止する。それ以外の未完了は§7.2の状態分離に従い、Release可否はHuman Ownerが判断する。
 - 追加レビューやFindingゼロ、全Backlog解消を完了条件にしない。
