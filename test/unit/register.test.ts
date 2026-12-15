@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AGENT_SPECS, markerFor, type AgentSpec } from "../../src/agents/catalog.js";
 import { AgentRegistry } from "../../src/agents/register.js";
 import { rulesFor, type Rule } from "../../src/guard/matrix.js";
+import { parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
 import { G3_CONFIRMED, createNativePort, type FreedomContext } from "../../src/native.js";
 
 // ---------------------------------------------------------------------------------------------
@@ -979,5 +980,67 @@ describe("native port", () => {
     const port = createNativePort(new Fake((id) => (id === kira.id ? "absent" : new Error("Agent not found: someone-else"))).ctx());
     expect(await port.agentGet(kira.id)).toEqual({ ok: true, agent: undefined });
     expect((await port.agentGet(meyrin.id)).ok).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Permission architecture v2: owner policy projection
+// ---------------------------------------------------------------------------------------------
+
+describe("AgentRegistry owner policy projection", () => {
+  const parsed = parsePermissionPolicy({
+    agents: {
+      "freedom/kira": { capabilities: { "filesystem.edit": "ask" } },
+      "freedom/andrew": { capabilities: { "skill.load": "deny" } },
+    },
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const policy = parsed.policy;
+  const andrew = AGENT_SPECS.find((s) => s.id === "freedom/andrew")!;
+
+  const registered = async (p?: PermissionPolicy) => {
+    const fake = new Fake(allGood);
+    const registry = new AgentRegistry(createNativePort(fake.ctx()), undefined, p);
+    await registry.register();
+    const apply = (s: AgentSpec, existing: Info[] = []) => {
+      const ed = makeEditor(existing);
+      fake.registrationFor(s.id)!.cb(ed.editor);
+      return ed;
+    };
+    return { fake, registry, apply };
+  };
+
+  it("new native rules are the baseline prefix plus the owner restriction", async () => {
+    const { apply } = await registered(policy);
+    expect(apply(kira).agents.get(kira.id)!.permissions).toEqual([...rulesFor("implementer"), { action: "edit", resource: "*", effect: "ask" }]);
+    expect(apply(andrew).agents.get(andrew.id)!.permissions).toEqual([...rulesFor("read-only"), { action: "skill", resource: "*", effect: "deny" }]);
+    expect(apply(meyrin).agents.get(meyrin.id)!.permissions).toEqual([...rulesFor("read-only")]);
+  });
+
+  it("policy omitted gives the baseline rules for every agent", async () => {
+    const { apply } = await registered();
+    for (const s of AGENT_SPECS) expect(apply(s).agents.get(s.id)!.permissions).toEqual([...rulesFor(s.role)]);
+  });
+
+  it("an existing same-named agent is never changed", async () => {
+    const { apply } = await registered(policy);
+    const existing: Info = { id: kira.id, description: "other", mode: "primary", permissions: [] };
+    const ed = apply(kira, [existing]);
+    expect(ed.updates()).toBe(0);
+    expect(ed.agents.get(kira.id)).toEqual({ id: kira.id, description: "other", mode: "primary", permissions: [] });
+  });
+
+  it("integrity still matches an agent carrying the owner restriction", async () => {
+    const withRestriction: AgentScript = (id) => {
+      const s = AGENT_SPECS.find((x) => x.id === id)!;
+      const info = freedomInfo(s);
+      if (id === kira.id) info.permissions.push({ action: "edit", resource: "*", effect: "ask" });
+      return info;
+    };
+    const fake = new Fake(withRestriction);
+    const registry = new AgentRegistry(createNativePort(fake.ctx()), undefined, policy);
+    await registry.register();
+    await registry.recheck();
+    expect(await registry.status(kira.id)).toMatchObject({ state: "VERIFIED" });
   });
 });

@@ -19,7 +19,7 @@ type Fail = {
 
 /** Fake plugin ctx that records every registration and disposal, in order. */
 function makeCtx(options: unknown, fail: Fail = {}) {
-  const calls = { agentTransform: 0, toolTransform: 0, agentGet: 0, permissionHooks: [] as string[], toolHooks: [] as string[], other: [] as string[] };
+  const calls = { agentTransform: 0, toolTransform: 0, agentGet: 0, permissionHooks: [] as string[], toolHooks: [] as string[], other: [] as string[], transforms: [] as ((editor: unknown) => void)[], evaluate: undefined as undefined | ((e: any) => Promise<void>), execBefore: undefined as undefined | ((e: any) => Promise<void>) };
   const order: string[] = [];
   const disposed: string[] = [];
   const disposeCalls: Record<string, number> = {};
@@ -35,7 +35,8 @@ function makeCtx(options: unknown, fail: Fail = {}) {
   const ctx = {
     options,
     agent: {
-      transform: async () => {
+      transform: async (cb?: (editor: unknown) => void) => {
+        if (cb) calls.transforms.push(cb);
         calls.agentTransform++;
         const n = calls.agentTransform;
         if (fail.agentTransform === n) throw new Error(`agent transform ${n} failed`);
@@ -49,7 +50,8 @@ function makeCtx(options: unknown, fail: Fail = {}) {
     },
     event: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}) }) }) },
     permission: {
-      hook: async (name: string) => {
+      hook: async (name: string, cb?: (e: any) => Promise<void>) => {
+        calls.evaluate = cb;
         if (fail.permissionHook) throw new Error("permission hook failed");
         calls.permissionHooks.push(name);
         order.push(`register:permission:${name}`);
@@ -61,7 +63,8 @@ function makeCtx(options: unknown, fail: Fail = {}) {
         calls.toolTransform++;
         return reg("tool.transform");
       },
-      hook: async (name: string) => {
+      hook: async (name: string, cb?: (e: any) => Promise<void>) => {
+        calls.execBefore = cb;
         if (fail.toolHook) throw new Error("hook failed");
         calls.toolHooks.push(name);
         order.push(`register:tool:${name}`);
@@ -316,6 +319,105 @@ describe("plugin entry", () => {
       { agentTransform: 2, agentDispose: [1] },
     ];
     for (const fail of cases) await expect(setup(makeCtx({}, fail).ctx)).resolves.toBeTypeOf("function");
+    spy.mockRestore();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Permission architecture v2
+// ---------------------------------------------------------------------------------------------
+
+const POLICY = {
+  agents: {
+    "freedom/kira": { capabilities: { "filesystem.edit": "ask" } },
+    "freedom/andrew": { capabilities: { "skill.load": "deny" } },
+  },
+};
+
+describe("permissions option", () => {
+  it("invalid permissions register no guard and no agent", async () => {
+    const spy = quiet();
+    const bads = [
+      { permissions: { agents: { "freedom/erica": { capabilities: { "filesystem.edit": "allow" } } } } },
+      { permissions: { agents: { "freedom/kira": { capabilities: { "shell.execute": "allow" } } } } },
+      { permissions: { unknown: 1 } },
+      { permissions: null },
+      { permissions: [] },
+      { allowedDirectories: [], permissions: { observe: "yes" } },
+    ];
+    for (const bad of bads) {
+      const { ctx, calls, disposed } = makeCtx(bad);
+      const cleanup = await setup(ctx);
+      expect(calls.agentTransform).toBe(0);
+      expect(calls.permissionHooks).toEqual([]);
+      expect(calls.toolHooks).toEqual([]);
+      await cleanup();
+      expect(disposed).toEqual([]);
+    }
+    expect(logged(spy).every((l) => !/erica|shell\.execute/.test(l))).toBe(true);
+    spy.mockRestore();
+  });
+
+  it("valid allowedDirectories with permissions still succeeds", async () => {
+    const { ctx, calls } = makeCtx({ allowedDirectories: ["/"], permissions: POLICY });
+    await setup(ctx);
+    expect(calls.agentTransform).toBe(AGENT_SPECS.length);
+  });
+
+  it("the native projection and the guard use the same restriction", async () => {
+    const { ctx, calls } = makeCtx({ permissions: POLICY });
+    await setup(ctx);
+    const rulesOfFirst: { action: string; effect: string }[] = [];
+    calls.transforms[0]!({
+      get: () => undefined,
+      update: (_id: string, fn: (a: { permissions?: typeof rulesOfFirst }) => void) => {
+        const a: { permissions?: typeof rulesOfFirst } = {};
+        fn(a);
+        rulesOfFirst.push(...(a.permissions ?? []));
+      },
+    });
+    expect(rulesOfFirst.at(-1)).toEqual({ action: "edit", resource: "*", effect: "ask" });
+    const ev = { sessionID: "s", agent: "freedom/kira", action: "edit", resources: ["x"], effect: "allow" as string };
+    await calls.evaluate!(ev);
+    expect(ev.effect).toBe("ask");
+    await expect(calls.execBefore!({ tool: "skill", agent: "freedom/andrew", codemode: false, sessionID: "s", messageID: "m", id: "c", input: {} })).rejects.toMatchObject({ code: "GUARD_BLOCKED" });
+  });
+
+  it("observe false logs nothing extra", async () => {
+    const spy = quiet();
+    const { ctx, calls } = makeCtx({ permissions: POLICY });
+    await setup(ctx);
+    await calls.evaluate!({ sessionID: "s", agent: "freedom/kira", action: "edit", resources: ["x"], effect: "allow" });
+    expect(logged(spy)).toEqual([]);
+    spy.mockRestore();
+  });
+
+  it("observe true logs fixed-vocabulary JSON, 100 lines then one notice", async () => {
+    const spy = quiet();
+    const { ctx, calls } = makeCtx({ permissions: { ...POLICY, observe: true } });
+    await setup(ctx);
+    for (let i = 0; i < 105; i++) {
+      await calls.evaluate!({ sessionID: "ses_SECRET", agent: "freedom/kira", action: "edit", resources: ["/secret/path"], metadata: { k: "s3cret" }, effect: "allow" });
+    }
+    const lines = logged(spy);
+    expect(lines).toHaveLength(101);
+    expect(lines[100]).toBe("[freedom] observation limit reached: further decisions are not logged");
+    expect(lines.join("\n")).not.toMatch(/SECRET|secret|s3cret/);
+    const first = JSON.parse(lines[0]!.replace("[freedom] ", "")) as Record<string, unknown>;
+    expect(first).toMatchObject({ stage: "evaluate", agent: "freedom/kira", capability: "filesystem.edit", reason: "OWNER_RESTRICTION", disposition: "TIGHTEN", applied: true, final_host_effect: "UNKNOWN" });
+    spy.mockRestore();
+  });
+
+  it("a throwing logger neither blocks nor changes a decision", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {
+      throw new Error("log down");
+    });
+    const { ctx, calls } = makeCtx({ permissions: { ...POLICY, observe: true } });
+    await setup(ctx);
+    const ev = { sessionID: "s", agent: "freedom/kira", action: "edit", resources: ["x"], effect: "allow" as string };
+    await expect(calls.evaluate!(ev)).resolves.toBeUndefined();
+    expect(ev.effect).toBe("ask");
+    await expect(calls.execBefore!({ tool: "webfetch", agent: "freedom/kira", codemode: false, sessionID: "s", messageID: "m", id: "c", input: {} })).rejects.toMatchObject({ code: "GUARD_BLOCKED" });
     spy.mockRestore();
   });
 });

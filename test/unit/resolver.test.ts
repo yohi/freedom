@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import { AGENT_SPECS } from "../../src/agents/catalog.js";
+import { CAPABILITIES, invariantFor, type CapabilityID, type Effect } from "../../src/guard/capabilities.js";
+import { DEFAULT_PERMISSION_POLICY, parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
+import { resolveEvaluate, resolveTool, type DecisionSubject } from "../../src/guard/resolver.js";
+
+const rank: Record<Effect, number> = { allow: 0, ask: 1, deny: 2 };
+const EFFECTS: Effect[] = ["allow", "ask", "deny"];
+const managed = (id: string): DecisionSubject => {
+  const spec = AGENT_SPECS.find((s) => s.id === id);
+  if (spec === undefined) throw new Error(id);
+  return { kind: "MANAGED", spec };
+};
+const policyOf = (id: string, c: Record<string, string>): PermissionPolicy => {
+  const r = parsePermissionPolicy({ agents: { [id]: { capabilities: c } } });
+  if (!r.ok) throw new Error(r.error);
+  return r.policy;
+};
+const actionOf = (id: CapabilityID) => CAPABILITIES.find((c) => c.id === id)!.actions[0]!;
+const UNIDENTIFIED: DecisionSubject = { kind: "UNIDENTIFIED" };
+const NON: DecisionSubject = { kind: "NON_FREEDOM" };
+const COLLIDED: DecisionSubject = { kind: "COLLIDED_DISPOSED" };
+
+describe("resolveEvaluate", () => {
+  it("monotonic rank for every role capability and valid restriction", () => {
+    for (const spec of AGENT_SPECS) {
+      for (const cap of CAPABILITIES) {
+        const inv = invariantFor(spec.role, cap.id);
+        for (const owner of EFFECTS.filter((e) => rank[e] >= rank[inv])) {
+          const policy = policyOf(spec.id, { [cap.id]: owner });
+          for (const action of cap.actions) {
+            for (const received of EFFECTS) {
+              const d = resolveEvaluate(managed(spec.id), action, received, policy);
+              const max = Math.max(rank[inv], rank[owner], rank[received]);
+              expect(rank[d.freedom_decision!]).toBe(max);
+              expect(rank[d.freedom_decision!]).toBeGreaterThanOrEqual(rank[received]);
+              expect(d.capability).toBe(cap.id);
+              expect(d.invariant).toBe(inv);
+              expect(d.owner).toBe(owner);
+              expect(d.native_received).toBe(received);
+              expect(d.disposition).toBe(d.freedom_decision === received ? "UNCHANGED" : "TIGHTEN");
+              expect(d.final_host_effect).toBe("UNKNOWN");
+              expect(d.stage).toBe("evaluate");
+              expect(d.agent).toBe(spec.id);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("reasons follow the fixed order", () => {
+    const kira = managed("freedom/kira");
+    const restricted = policyOf("freedom/kira", { "filesystem.edit": "ask" });
+    expect(resolveEvaluate(kira, "edit", "allow", restricted).reason).toBe("OWNER_RESTRICTION");
+    expect(resolveEvaluate(kira, "shell", "allow", DEFAULT_PERMISSION_POLICY).reason).toBe("INVARIANT_LIMIT");
+    expect(resolveEvaluate(kira, "edit", "deny", restricted).reason).toBe("NATIVE_MORE_RESTRICTIVE");
+    expect(resolveEvaluate(kira, "edit", "ask", restricted).reason).toBe("NATIVE_UNCHANGED");
+    expect(resolveEvaluate(kira, "read", "allow", DEFAULT_PERMISSION_POLICY).reason).toBe("NATIVE_UNCHANGED");
+    // owner equal to invariant is not an owner restriction
+    expect(resolveEvaluate(managed("freedom/andrew"), "edit", "allow", DEFAULT_PERMISSION_POLICY).reason).toBe("INVARIANT_LIMIT");
+  });
+
+  it("unknown action and effect fail closed", () => {
+    const kira = managed("freedom/kira");
+    for (const action of ["constructor", "__proto__", "execute", "webfetch", "", undefined, null, {}, 3]) {
+      const d = resolveEvaluate(kira, action, "allow", DEFAULT_PERMISSION_POLICY);
+      expect(d.freedom_decision).toBe("deny");
+      expect(d.capability).toBe("UNKNOWN");
+      expect(d.reason).toBe("UNKNOWN_CAPABILITY");
+      expect(d.disposition).toBe("TIGHTEN");
+    }
+    expect(resolveEvaluate(kira, "execute", "deny", DEFAULT_PERMISSION_POLICY).disposition).toBe("UNCHANGED");
+    for (const received of ["constructor", "__proto__", "", undefined, null, {}, 1, "ALLOW"]) {
+      const d = resolveEvaluate(kira, "read", received, DEFAULT_PERMISSION_POLICY);
+      expect(d.freedom_decision).toBe("deny");
+      expect(d.reason).toBe("UNKNOWN_EFFECT");
+      expect(d.native_received).toBeNull();
+      expect(d.disposition).toBe("TIGHTEN");
+    }
+    // unknown effect outranks unknown capability
+    expect(resolveEvaluate(kira, "execute", "maybe", DEFAULT_PERMISSION_POLICY).reason).toBe("UNKNOWN_EFFECT");
+  });
+
+  it("unidentified unknown effect denies", () => {
+    for (const received of ["constructor", undefined, null, {}, "x"]) {
+      const d = resolveEvaluate(UNIDENTIFIED, "read", received, DEFAULT_PERMISSION_POLICY);
+      expect(d.freedom_decision).toBe("deny");
+      expect(d.disposition).toBe("TIGHTEN");
+      expect(d.reason).toBe("UNIDENTIFIED");
+      expect(d.agent).toBe("UNIDENTIFIED");
+    }
+    const a = resolveEvaluate(UNIDENTIFIED, "read", "allow", DEFAULT_PERMISSION_POLICY);
+    expect([a.freedom_decision, a.disposition]).toEqual(["ask", "TIGHTEN"]);
+    for (const e of ["ask", "deny"] as const) {
+      const d = resolveEvaluate(UNIDENTIFIED, "read", e, DEFAULT_PERMISSION_POLICY);
+      expect([d.freedom_decision, d.disposition]).toEqual([e, "UNCHANGED"]);
+    }
+  });
+
+  it("non-managed pass-through", () => {
+    for (const subject of [NON, COLLIDED]) {
+      for (const received of ["allow", "constructor", undefined, {}]) {
+        const d = resolveEvaluate(subject, {}, received, DEFAULT_PERMISSION_POLICY);
+        expect(d.disposition).toBe("PASS_THROUGH");
+        expect(d.reason).toBe("NOT_MANAGED");
+        expect(d.freedom_decision).toBeNull();
+        expect(d.final_host_effect).toBe("UNKNOWN");
+      }
+    }
+  });
+});
+
+describe("resolveTool", () => {
+  it("owner deny blocks all mapped tools", () => {
+    const kira = managed("freedom/kira");
+    const edit = policyOf("freedom/kira", { "filesystem.edit": "deny" });
+    for (const tool of ["edit", "write", "patch"]) {
+      const d = resolveTool(kira, tool, edit);
+      expect([d.disposition, d.freedom_decision, d.reason, d.capability]).toEqual(["BLOCK", "deny", "OWNER_RESTRICTION", "filesystem.edit"]);
+    }
+    const search = policyOf("freedom/meyrin", { "filesystem.search": "deny" });
+    for (const tool of ["glob", "grep"]) {
+      expect(resolveTool(managed("freedom/meyrin"), tool, search).disposition).toBe("BLOCK");
+    }
+    const inv = resolveTool(managed("freedom/andrew"), "write", DEFAULT_PERMISSION_POLICY);
+    expect([inv.disposition, inv.reason]).toEqual(["BLOCK", "INVARIANT_LIMIT"]);
+  });
+
+  it("ask requires native and final remains unknown", () => {
+    const kira = managed("freedom/kira");
+    for (const [tool, policy, eff] of [
+      ["shell", DEFAULT_PERMISSION_POLICY, "ask"],
+      ["edit", policyOf("freedom/kira", { "filesystem.edit": "ask" }), "ask"],
+      ["read", DEFAULT_PERMISSION_POLICY, "allow"],
+    ] as const) {
+      const d = resolveTool(kira, tool, policy);
+      expect([d.disposition, d.reason, d.freedom_decision]).toEqual(["REQUIRE_NATIVE", "NATIVE_REQUIRED", eff]);
+      expect(d.final_host_effect).toBe("UNKNOWN");
+      expect(d.stage).toBe("execute.before");
+    }
+  });
+
+  it("unknown tool, unidentified and non-managed", () => {
+    const kira = managed("freedom/kira");
+    for (const tool of ["execute", "bash", "constructor", "", undefined, null, {}]) {
+      const d = resolveTool(kira, tool, DEFAULT_PERMISSION_POLICY);
+      expect([d.disposition, d.reason, d.freedom_decision, d.capability]).toEqual(["BLOCK", "UNKNOWN_CAPABILITY", "deny", "UNKNOWN"]);
+    }
+    const u = resolveTool(UNIDENTIFIED, "read", DEFAULT_PERMISSION_POLICY);
+    expect([u.disposition, u.reason, u.freedom_decision]).toEqual(["BLOCK", "UNIDENTIFIED", "deny"]);
+    for (const subject of [NON, COLLIDED]) {
+      for (const tool of ["execute", {}, undefined]) {
+        const d = resolveTool(subject, tool, DEFAULT_PERMISSION_POLICY);
+        expect([d.disposition, d.reason, d.freedom_decision]).toEqual(["PASS_THROUGH", "NOT_MANAGED", null]);
+      }
+    }
+  });
+
+  it("fixed safe reason fields", () => {
+    const secret = "SECRET-/home/x/.env";
+    const decisions = [
+      resolveEvaluate(managed("freedom/kira"), secret, secret, DEFAULT_PERMISSION_POLICY),
+      resolveEvaluate(UNIDENTIFIED, secret, secret, DEFAULT_PERMISSION_POLICY),
+      resolveEvaluate(NON, secret, secret, DEFAULT_PERMISSION_POLICY),
+      resolveTool(managed("freedom/kira"), secret, DEFAULT_PERMISSION_POLICY),
+    ];
+    for (const d of decisions) {
+      expect(JSON.stringify(d)).not.toContain("SECRET");
+      expect(Object.keys(d).sort()).toEqual(
+        ["agent", "capability", "disposition", "final_host_effect", "freedom_decision", "invariant", "native_received", "owner", "reason", "stage"].sort(),
+      );
+      expect(d.final_host_effect).toBe("UNKNOWN");
+    }
+  });
+});

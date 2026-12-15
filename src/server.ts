@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { Plugin } from "@opencode/plugin";
 import { AgentRegistry } from "./agents/register.js";
 import { installGuard } from "./guard/guard.js";
+import type { Decision } from "./guard/resolver.js";
 import { createNativePort, type FreedomContext, type NativeRegistration } from "./native.js";
 import { parseOptions, type FsPort } from "./options.js";
 
@@ -23,6 +24,41 @@ const nodeFs: FsPort = {
 };
 
 const log = (text: string): void => console.error(`[freedom] ${text}`);
+/** Never throws: a failing logger must not reach a permission decision. */
+const safeLog = (text: string): void => {
+  try {
+    log(text);
+  } catch {
+    // ignored
+  }
+};
+const MAX_OBSERVATIONS = 100;
+
+/** Bounded observation sink: fixed-vocabulary JSON lines, at most 100 per setup, then one notice. */
+function makeObserver(): (decision: Decision, applied: boolean) => void {
+  let count = 0;
+  return (d, applied) => {
+    count++;
+    if (count > MAX_OBSERVATIONS + 1) return;
+    if (count === MAX_OBSERVATIONS + 1) return safeLog("observation limit reached: further decisions are not logged");
+    safeLog(
+      JSON.stringify({
+        stage: d.stage,
+        agent: d.agent,
+        capability: d.capability,
+        invariant: d.invariant,
+        owner: d.owner,
+        native_received: d.native_received,
+        freedom_decision: d.freedom_decision,
+        reason: d.reason,
+        disposition: d.disposition,
+        applied,
+        final_host_effect: d.final_host_effect,
+      }),
+    );
+  };
+}
+
 const noop = async (): Promise<void> => {};
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -59,11 +95,15 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
   for (const warning of parsed.warnings) log(warning);
 
   const port = createNativePort(ctx as FreedomContext);
-  const registry = new AgentRegistry(port, () =>
-    log("the agent.updated stream was lost: agent definitions can no longer be verified, so Freedom stays fail-closed until the host is restarted"),
+  // One immutable snapshot, shared by the native projection and the guard (no other policy state exists).
+  const policy = parsed.options.permissions;
+  const registry = new AgentRegistry(
+    port,
+    () => log("the agent.updated stream was lost: agent definitions can no longer be verified, so Freedom stays fail-closed until the host is restarted"),
+    policy,
   );
 
-  const installed = await installGuard(port, registry);
+  const installed = await installGuard(port, registry, policy, policy.observe ? makeObserver() : undefined);
   if (!installed.ok) {
     log(
       installed.residual === 0
