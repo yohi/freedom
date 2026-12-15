@@ -274,7 +274,7 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
     });
 
     it("evidence: every non-colliding Freedom agent is VERIFIED (full-system fingerprint matches at runtime)", () => {
-      for (const id of ["freedom/kira", "freedom/andrew", "freedom/lacus", "freedom/cagalli", "freedom/athrun"]) {
+      for (const id of ["freedom/kira", "freedom/andrew", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"]) {
         expect(obs.g2.statusSettled[id]?.state).toBe("VERIFIED");
       }
     });
@@ -411,6 +411,7 @@ describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
     const version = runner("exec", root, host, "--version");
     fs.writeFileSync(path.join(g1Evidence, "host-version.txt"), `${version}\n`);
     fs.copyFileSync(path.join(here, "fixtures/g1-probe.js"), path.join(root, "plugin/server.js"));
+    fs.copyFileSync(path.join(here, "fixtures/probe-tool.js"), path.join(root, "plugin/probe-tool.js"));
     markerDir = path.join(root, "markers");
     fs.mkdirSync(markerDir);
 

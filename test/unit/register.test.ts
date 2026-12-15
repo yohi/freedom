@@ -343,7 +343,7 @@ describe("AgentRegistry recheck", () => {
     expect(registry.state(kira.id)).toBe("VERIFIED");
   });
 
-  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun"])("collision withdraws only %s, preserving the user definition", async (id) => {
+  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"])("collision withdraws only %s, preserving the user definition", async (id) => {
     const target = AGENT_SPECS.find((s) => s.id === id)!;
     expect(target).toBeDefined();
     const user: Info = { id, mode: "all", description: "user definition", system: "User system", permissions: [{ action: "edit", resource: "*", effect: "allow" }] };

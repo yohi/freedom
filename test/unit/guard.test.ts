@@ -46,7 +46,7 @@ const expectBlocked = async (p: Promise<void>): Promise<FreedomError> => {
 };
 
 describe("new read-only specialists", () => {
-  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun"])("%s follows the read-only guard contract", async (id) => {
+  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"])("%s follows the read-only guard contract", async (id) => {
     expect(classify(id)).toEqual({ kind: "FREEDOM", id });
     for (const state of STATES) {
       expect(guardedRole(classify(id), () => state)).toBe(state === "COLLIDED_DISPOSED" ? undefined : "read-only");
@@ -96,11 +96,28 @@ describe("classify / guardedRole", () => {
 });
 
 describe("onEvaluate", () => {
-  it("denies action outside ceiling", async () => {
-    const e = evalEvent({ agent: "freedom/andrew", action: "shell", effect: "allow" });
+  it.each([
+    {
+      agent: "freedom/andrew",
+      action: "shell",
+      effect: "allow" as const,
+      expected: "deny",
+      message: "Freedom: freedom/andrew may not shell",
+      name: "denies action outside ceiling",
+    },
+    {
+      agent: "freedom/kira",
+      action: "shell",
+      effect: "allow" as const,
+      expected: "ask",
+      message: "Freedom: freedom/kira requires approval for shell",
+      name: "caps implementer shell allow to ask",
+    },
+  ])("$name", async ({ agent, action, effect, expected, message }) => {
+    const e = evalEvent({ agent, action, effect });
     await onEvaluate(e, deps());
-    expect(e.effect).toBe("deny");
-    expect(e.message).toBe("Freedom: freedom/andrew may not shell");
+    expect(e.effect).toBe(expected);
+    expect(e.message).toBe(message);
   });
 
   it("keeps allowed action", async () => {
@@ -108,13 +125,6 @@ describe("onEvaluate", () => {
     await onEvaluate(e, deps());
     expect(e.effect).toBe("ask");
     expect(e.message).toBeUndefined();
-  });
-
-  it("caps implementer shell allow to ask", async () => {
-    const e = evalEvent({ agent: "freedom/kira", action: "shell", effect: "allow" });
-    await onEvaluate(e, deps());
-    expect(e.effect).toBe("ask");
-    expect(e.message).toBe("Freedom: freedom/kira requires approval for shell");
   });
 
   it("keeps implementer shell ask", async () => {
@@ -132,7 +142,7 @@ describe("onEvaluate", () => {
   });
 
   it("never loosens", async () => {
-    const agents = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "build", "freedom/other", undefined];
+    const agents = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica", "build", "freedom/other", undefined];
     const actions = ["read", "edit", "shell", "execute", "subagent", "webfetch", "acme_tool", "external_directory"];
     for (const agent of agents)
       for (const state of STATES)

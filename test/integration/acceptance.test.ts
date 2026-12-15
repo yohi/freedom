@@ -33,12 +33,13 @@ const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").sl
 /** Set in `beforeAll`: a unique directory per run unless FREEDOM_ACCEPTANCE_EVIDENCE names one (no side effect while skipped). */
 let evidence = "";
 
-const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun"] as const;
-const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun"] as const;
-const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun"] as const;
+const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"] as const;
+const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun", "mu", "erica"] as const;
+const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun", "mu", "erica"] as const;
 const REVISIONS: Record<(typeof IDS)[number], number> = {
   "freedom/kira": 4, "freedom/andrew": 2, "freedom/meyrin": 2,
   "freedom/lacus": 1, "freedom/cagalli": 1, "freedom/athrun": 1,
+  "freedom/mu": 1, "freedom/erica": 1,
 };
 const BLOCK = "FREEDOM_GUARD_BLOCKED: ";
 const SECRET = `TOP-SECRET-${randomBytes(6).toString("hex")}`;
@@ -195,6 +196,7 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   const pkgDir = path.join(pkgParent, "package");
   const fixtureDir = path.join(root, "plugin");
   fs.copyFileSync(path.join(here, "fixtures/acceptance-probe.js"), path.join(fixtureDir, "server.js"));
+  fs.copyFileSync(path.join(here, "fixtures/probe-tool.js"), path.join(fixtureDir, "probe-tool.js"));
   const markerDir = path.join(root, "markers");
   fs.mkdirSync(markerDir);
   const allowedDir = path.join(root, "allowed");
@@ -513,6 +515,11 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
   it("package: the packed tarball has dist/server.js and no src or test files", () => {
     expect(packageEntries).toContain("package/dist/server.js");
     expect(packageEntries).toContain("package/package.json");
+    for (const id of IDS) {
+      const who = id.slice("freedom/".length);
+      expect(packageEntries).toContain(`package/dist/agents/specs/${who}.js`);
+      expect(packageEntries).toContain(`package/dist/agents/specs/${who}.d.ts`);
+    }
     for (const who of NEW_SPECIALISTS) expect(packageEntries).toContain(`package/dist/agents/specs/${who}.js`);
     expect(packageEntries.filter((e) => /^package\/(src|test|docs|\.superpowers)\//.test(e))).toEqual([]);
     expect(packageEntries.filter((e) => e.endsWith(".ts") && !e.endsWith(".d.ts"))).toEqual([]);
@@ -672,7 +679,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       // The guard never had to see the denied read: configured denies never reach the evaluate hook.
       expect(s.obs.evaluateEvents.filter((e) => e.sessionID === secret.sessionID)).toEqual([]);
     }
-    summary(s, "acceptance-3.json", s.obs.cases.filter((c) => /^(control|andrew|meyrin|lacus|cagalli|athrun)-/.test(c.id)).map(caseSummary));
+    summary(s, "acceptance-3.json", s.obs.cases.filter((c) => /^(control|andrew|meyrin|lacus|cagalli|athrun|mu|erica)-/.test(c.id)).map(caseSummary));
   });
 
   it("acceptance-kira-shell-approval", () => {

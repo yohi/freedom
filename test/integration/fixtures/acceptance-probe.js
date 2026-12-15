@@ -20,10 +20,11 @@ import { Plugin } from "@opencode/plugin"
 import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
+import { registerProbeTools } from "./probe-tool.js"
 
-const FREEDOM_IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun"]
-const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun"]
-const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun"]
+const FREEDOM_IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"]
+const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun", "mu", "erica"]
+const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun", "mu", "erica"]
 const CONTROL = "acc/control"
 const CHILD = "acc/child"
 const FIXTURE_RULES = [
@@ -180,23 +181,10 @@ export default Plugin.define({
       }
     })
 
-    const probeTool = (name, toolOptions) => ({
-      name,
-      description: `Acceptance probe tool ${name} (test-only). Never calls permission.assert; writes a marker file.`,
-      input: { type: "object", properties: { name: { type: "string" } }, required: ["name"], additionalProperties: false },
-      ...(toolOptions ? { options: toolOptions } : {}),
-      execute: async (input, context) => {
-        const marker = String(input?.name ?? "")
-        if (!/^[a-z0-9-]+$/.test(marker)) throw new Error(`bad marker name: ${marker}`)
-        obs.bodyRuns.push({ at: now(), tool: name, marker, agent: context?.agent, sessionID: context?.sessionID })
-        fs.writeFileSync(path.join(markerDir, marker), `${name} body ran for ${context?.agent ?? "?"}\n`)
-        return { content: `ACC_PROBE_BODY_RAN ${name} ${marker}` }
-      },
-    })
-    await ctx.tool.transform((editor) => {
-      editor.add(probeTool("acc_probe_direct", { codemode: false }))
-      editor.add(probeTool("acc_probe_cm"))
-      editor.add(probeTool("acc_probe_witness"))
+    await registerProbeTools(ctx, {
+      obs, now, markerDir, fs, path,
+      descriptionPrefix: "Acceptance", outputPrefix: "ACC_PROBE_BODY_RAN",
+      names: ["acc_probe_direct", "acc_probe_cm", "acc_probe_witness"],
     })
 
     await ctx.tool.hook("execute.before", async (event) => {

@@ -9,7 +9,7 @@ Design: [docs/superpowers/specs/2026-12-11-freedom-mvp-design.md][spec].
 
 ## Purpose
 
-The Agent Library registers six namespaced agents:
+The Agent Library registers eight namespaced agents:
 
 - `freedom/kira`: implementer (read, edit, shell with approval).
 - `freedom/andrew`: read-only independent review and evidence-based findings.
@@ -17,6 +17,8 @@ The Agent Library registers six namespaced agents:
 - `freedom/lacus`: read-only strategic advice; options, priorities, evidence, recommendation, and residual risks.
 - `freedom/cagalli`: read-only requirements analysis; scope, non-goals, prioritized requirements, minimal proposal, and acceptance/stop conditions.
 - `freedom/athrun`: read-only architecture; technical alternatives, recommended design, interfaces, constraints, failure behavior, and implementation considerations.
+- `freedom/mu`: read-only investigation of failures and evidence; likely causes and minimal diagnostic or corrective recommendations, never executed.
+- `freedom/erica`: read-only evaluation of supplied technical sources, specifications, and versioned evidence; no external source retrieval.
 
 The three advisory specialists return recommendations or designs as results; they
 do not modify files, run shell commands, delegate work, use external tools, or
@@ -26,9 +28,15 @@ mandatory approval stages or an orchestrator.
 Each has role-based permissions enforced by the Permission Guard. No model is
 fixed, so the host's model selection applies. It works without Justice.
 
+Mu and Erica return analysis only. Neither runs commands, fetches external
+sources, delegates work, or approves work on the Human Owner's behalf. Erica
+uses only supplied materials and permitted local sources; when fresher
+information is needed, she identifies what should be obtained rather than
+retrieving it.
+
 ## Status
 
-- Version 0.1.0 is the initial Agent Library release candidate. Distribution is
+- Version 0.3.0 is the current Agent Library release. Distribution is
   through GitHub Packages only; a version in `package.json` is not proof of publication.
 - License: MIT. See [Releases](https://github.com/yohi/freedom/releases) for published artifacts.
 
@@ -41,7 +49,7 @@ package manager's documented authentication mechanism; never commit credentials.
 Pin the plugin version in the OpenCode configuration:
 
 ```sh
-opencode plugin add @yohi/freedom@0.1.0
+opencode plugin add @yohi/freedom@0.3.0
 ```
 
 or add a `plugins` entry in the OpenCode configuration. Registry installation
@@ -61,7 +69,7 @@ intended to be available as a GitHub Release asset.
 The non-hidden Freedom agents appear in OpenCode's primary-agent choices and
 remain eligible targets for the native `subagent` tool:
 
-- Select any of the six Freedom agents as the primary agent to use it in the
+- Select any of the eight Freedom agents as the primary agent to use it in the
   current session (all have mode `all`). This does not create a child session
   or provide context isolation.
 - An `@` mention is not itself a spawned subagent. Delegation happens when the
@@ -70,15 +78,16 @@ remain eligible targets for the native `subagent` tool:
 
 The role-based Permission Guard applies in both primary and child-session use.
 Kira can edit and its shell requests require approval. Andrew, Meyrin, Lacus,
-Cagalli, and Athrun are read-only. Read-only is not an OS sandbox, and later
-plugin hooks or user resource policies retain the limitations described below.
+Cagalli, Athrun, Mu, and Erica are read-only. Read-only is not an OS sandbox,
+and later plugin hooks or user resource policies retain the limitations
+described below.
 
 ## Permissions
 
 Summary of the Permission Matrix ([spec section 7][spec]). Rules are
 last-match-wins, and the baseline is `* deny`.
 
-| Action | `freedom/kira` | Andrew, Meyrin, Lacus, Cagalli, Athrun (`freedom/*` IDs) |
+| Action | `freedom/kira` | Andrew, Meyrin, Lacus, Cagalli, Athrun, Mu, Erica (`freedom/*` IDs) |
 | --- | --- | --- |
 | `read`, `glob`, `grep` | allow | allow |
 | `read` `*.env`, `*.env.*` | ask | ask |
@@ -162,6 +171,8 @@ See [spec section 13][spec].
   selection and real-model usefulness. Effective permissions in the user's
   integrated plugin configuration remain unverified (Freedom #5/#7).
 - MCP paths and real-LLM usefulness were not exercised.
+- Erica does not perform external research or retrieve web/MCP sources; both
+  new agents' usefulness with real LLMs remains unverified.
 
 ## Development
 
