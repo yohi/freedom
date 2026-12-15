@@ -35,7 +35,7 @@ export interface Decision {
 
 const make = (d: Omit<Decision, "final_host_effect">): Decision => Object.freeze({ ...d, final_host_effect: "UNKNOWN" as const });
 const agentOf = (s: DecisionSubject): Decision["agent"] => (s.kind === "MANAGED" ? s.spec.id : s.kind);
-const maxEffect = (...e: Effect[]): Effect => e.reduce((a, b) => (rankOf(b) > rankOf(a) ? b : a));
+const maxEffect = (a: Effect, b: Effect): Effect => (rankOf(b) > rankOf(a) ? b : a);
 
 /** Pure decision for `permission.evaluate`. Never retains a raw input value. */
 export function resolveEvaluate(subject: DecisionSubject, action: unknown, received: unknown, policy: PermissionPolicy): Decision {
