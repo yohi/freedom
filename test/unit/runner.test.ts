@@ -20,4 +20,39 @@ describe("acceptance runner init", () => {
       fs.rmSync(base, { recursive: true, force: true });
     }
   });
+  it("does not add a second leading slash when TMPDIR is the filesystem root", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "freedom-runner-root-test-"));
+    const bin = path.join(base, "bin");
+    const patternFile = path.join(base, "mktemp-pattern");
+    fs.mkdirSync(bin);
+    const realMktemp = execFileSync("/bin/sh", ["-c", "command -v mktemp"], { encoding: "utf8" }).trim();
+    const shim = path.join(bin, "mktemp");
+    fs.writeFileSync(
+      shim,
+      `#!/bin/sh
+printf '%s\\n' "$2" > "$FREEDOM_TEST_PATTERN_FILE"
+exec "$FREEDOM_REAL_MKTEMP" -d "$FREEDOM_TEST_ROOT/freedom-run.XXXXXX"
+`,
+      { mode: 0o700 },
+    );
+    try {
+      const root = execFileSync("/bin/sh", [runner, "init"], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TMPDIR: "/",
+          PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+          FREEDOM_REAL_MKTEMP: realMktemp,
+          FREEDOM_TEST_PATTERN_FILE: patternFile,
+          FREEDOM_TEST_ROOT: base,
+        },
+      }).trim();
+      expect(fs.readFileSync(patternFile, "utf8").trim()).toBe("/freedom-run.XXXXXX");
+      expect(root.startsWith(`${base}${path.sep}`)).toBe(true);
+      expect(fs.existsSync(path.join(root, ".freedom-run"))).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
 });

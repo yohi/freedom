@@ -96,7 +96,12 @@ case "$cmd" in
   init)
     base="${TMPDIR:-/tmp}"
     while [ "$base" != "/" ] && [ "${base%/}" != "$base" ]; do base=${base%/}; done
-    root=$(mktemp -d "$base/freedom-run.XXXXXX")
+    if [ "$base" = "/" ]; then
+      template="/freedom-run.XXXXXX"
+    else
+      template="$base/freedom-run.XXXXXX"
+    fi
+    root=$(mktemp -d "$template")
     mkdir -p "$root/home" "$root/xdg/config/opencode" "$root/xdg/data" "$root/xdg/cache" \
       "$root/xdg/state" "$root/xdg/runtime" "$root/tmp" "$root/repo" "$root/plugin"
     chmod 0700 "$root/xdg/runtime"
