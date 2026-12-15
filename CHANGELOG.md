@@ -7,6 +7,11 @@
 - Keep role ceilings in primary sessions, including Kira shell approval and
   read-only enforcement for Andrew and Meyrin.
 - Preserve the existing G3 FAIL and Session Preparation/handoff HOLD.
+- Add the opt-in `permissions.enable` contract: `freedom/erica` may use
+  `webfetch` only for URLs under an Owner HTTPS allowlist (default off, allow
+  or deny only; any `ask` is tightened to `deny`). `freedom/erica` is revision 2.
+  Search, MCP and Owner `ask` stay on hold; see the README for limits and
+  initial use conditions.
 
 ## [0.5.0](https://github.com/yohi/freedom/compare/v0.4.0...v0.5.0) (2026-12-15)
 

@@ -408,6 +408,23 @@ describe("permissions option", () => {
     spy.mockRestore();
   });
 
+  it("research.fetch observations use the fixed vocabulary and never log the URL", async () => {
+    const spy = quiet();
+    const enable = { "freedom/erica": { "research.fetch": { allow: ["https://docs.freedom.test/"] } } };
+    const { ctx, calls } = makeCtx({ permissions: { enable, observe: true } });
+    await setup(ctx);
+    await calls.evaluate!({ sessionID: "s", agent: "freedom/erica", action: "webfetch", resources: ["https://evil.test/SECRETPATH"], effect: "allow" });
+    await calls.evaluate!({ sessionID: "s", agent: "freedom/erica", action: "webfetch", resources: ["https://docs.freedom.test/x"], effect: "ask" });
+    const lines = logged(spy);
+    expect(lines).toHaveLength(2);
+    expect(lines.join("\n")).not.toMatch(/https|evil|SECRETPATH|docs\.freedom/);
+    expect(lines.map((l) => (JSON.parse(l.replace("[freedom] ", "")) as { capability: string; reason: string; applied: boolean }))).toEqual([
+      expect.objectContaining({ capability: "research.fetch", reason: "RESOURCE_NOT_ALLOWED", applied: true }),
+      expect.objectContaining({ capability: "research.fetch", reason: "ASK_NOT_SUPPORTED", applied: true }),
+    ]);
+    spy.mockRestore();
+  });
+
   it("a throwing logger neither blocks nor changes a decision", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {
       throw new Error("log down");

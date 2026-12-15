@@ -107,3 +107,15 @@ describe("parseOptions permissions", () => {
     expect(hit).toBe(false);
   });
 });
+
+describe("parseOptions research.fetch enable", () => {
+  const enable = { "freedom/erica": { "research.fetch": { allow: ["https://docs.freedom.test/"] } } };
+  it("keeps a valid enable alongside allowedDirectories", () => {
+    const r = parseOptions({ allowedDirectories: ["/a"], permissions: { enable } }, identityFs);
+    expect(r.ok && r.options.permissions.ericaFetch).toEqual(["https://docs.freedom.test/"]);
+  });
+  it("rejects the whole options object for an invalid enable", () => {
+    const bad = { "freedom/erica": { "research.fetch": { allow: ["http://docs.freedom.test/"] } } };
+    expect(parseOptions({ allowedDirectories: ["/a"], permissions: { enable: bad } }, identityFs).ok).toBe(false);
+  });
+});

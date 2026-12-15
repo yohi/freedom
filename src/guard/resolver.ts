@@ -1,6 +1,7 @@
 import type { AgentSpec } from "../agents/catalog.js";
 import { capabilityForAction, capabilityForTool, invariantFor, isEffect, rankOf, type CapabilityID, type Effect } from "./capabilities.js";
-import { ownerEffect, type PermissionPolicy } from "./policy.js";
+import { fetchURLAllowed } from "./fetch-url.js";
+import { fetchAllowFor, ownerEffect, type PermissionPolicy } from "./policy.js";
 
 export type DecisionSubject =
   | { kind: "MANAGED"; spec: AgentSpec }
@@ -17,7 +18,9 @@ export type Reason =
   | "UNKNOWN_CAPABILITY"
   | "UNIDENTIFIED"
   | "NOT_MANAGED"
-  | "NATIVE_REQUIRED";
+  | "NATIVE_REQUIRED"
+  | "RESOURCE_NOT_ALLOWED"
+  | "ASK_NOT_SUPPORTED";
 export type Disposition = "UNCHANGED" | "TIGHTEN" | "BLOCK" | "PASS_THROUGH" | "REQUIRE_NATIVE";
 
 export interface Decision {
@@ -38,7 +41,7 @@ const agentOf = (s: DecisionSubject): Decision["agent"] => (s.kind === "MANAGED"
 const maxEffect = (a: Effect, b: Effect): Effect => (rankOf(b) > rankOf(a) ? b : a);
 
 /** Pure decision for `permission.evaluate`. Never retains a raw input value. */
-export function resolveEvaluate(subject: DecisionSubject, action: unknown, received: unknown, policy: PermissionPolicy): Decision {
+export function resolveEvaluate(subject: DecisionSubject, action: unknown, received: unknown, policy: PermissionPolicy, resources?: unknown): Decision {
   const capability = capabilityForAction(action);
   const known = isEffect(received) ? received : null;
   const base = { stage: "evaluate" as const, agent: agentOf(subject), capability: capability ?? ("UNKNOWN" as const), native_received: known };
@@ -63,6 +66,15 @@ export function resolveEvaluate(subject: DecisionSubject, action: unknown, recei
 
   const invariant = invariantFor(spec.role, capability);
   const owner = ownerEffect(policy, spec, capability);
+  const allow = capability === "research.fetch" ? fetchAllowFor(policy, spec) : [];
+  if (allow.length > 0 && known !== "deny") {
+    // research.fetch, enabled (spec 6.3): allow only for allowed URLs; a received ask is never kept or created.
+    const extra = { invariant, owner };
+    if (known === "ask") return settle("deny", "ASK_NOT_SUPPORTED", extra);
+    const list: unknown = resources;
+    const inside = Array.isArray(list) && list.length > 0 && list.every((r: unknown) => fetchURLAllowed(r, allow));
+    return settle(inside ? "allow" : "deny", inside ? "NATIVE_UNCHANGED" : "RESOURCE_NOT_ALLOWED", extra);
+  }
   const limit = maxEffect(invariant, owner);
   const freedom = maxEffect(limit, known);
   const reason: Reason =
@@ -73,7 +85,19 @@ export function resolveEvaluate(subject: DecisionSubject, action: unknown, recei
 }
 
 /** Pure decision for `tool.execute.before`. allow/ask are never a final permission, only REQUIRE_NATIVE. */
-export function resolveTool(subject: DecisionSubject, tool: unknown, policy: PermissionPolicy): Decision {
+/** The url of a plain-object tool input, read without running an accessor; undefined when absent or not a string. */
+function inputURL(input: unknown): string | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+  const d = Object.getOwnPropertyDescriptor(input, "url");
+  return d !== undefined && "value" in d && typeof d.value === "string" ? d.value : undefined;
+}
+
+export function resolveTool(
+  subject: DecisionSubject,
+  tool: unknown,
+  policy: PermissionPolicy,
+  call?: { readonly codemode: unknown; readonly input: unknown },
+): Decision {
   const capability = capabilityForTool(tool);
   const base = { stage: "execute.before" as const, agent: agentOf(subject), capability: capability ?? ("UNKNOWN" as const), native_received: null };
   const none = { invariant: null, owner: null };
@@ -88,6 +112,15 @@ export function resolveTool(subject: DecisionSubject, tool: unknown, policy: Per
   }
   const invariant = invariantFor(subject.spec.role, capability);
   const owner = ownerEffect(policy, subject.spec, capability);
+  const allow = capability === "research.fetch" ? fetchAllowFor(policy, subject.spec) : [];
+  if (allow.length > 0) {
+    // research.fetch, enabled: the call must be direct (not Code Mode) and carry an allowed url (fragment ignored, as the host does).
+    const url = call === undefined || call.codemode === true ? undefined : inputURL(call.input)?.split("#")[0];
+    if (!fetchURLAllowed(url, allow)) {
+      return make({ ...base, invariant, owner, freedom_decision: "deny", reason: "RESOURCE_NOT_ALLOWED", disposition: "BLOCK" });
+    }
+    return make({ ...base, invariant, owner, freedom_decision: "allow", reason: "NATIVE_REQUIRED", disposition: "REQUIRE_NATIVE" });
+  }
   const effect = maxEffect(invariant, owner);
   if (effect === "deny") {
     const reason: Reason = rankOf(owner) > rankOf(invariant) ? "OWNER_RESTRICTION" : "INVARIANT_LIMIT";

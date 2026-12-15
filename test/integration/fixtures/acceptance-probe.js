@@ -27,10 +27,14 @@ const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun", "mu", "eric
 const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun", "mu", "erica"]
 const CONTROL = "acc/control"
 const CHILD = "acc/child"
+const WEB = "acc/web"
 const FIXTURE_RULES = [
   { action: "*", resource: "*", effect: "deny" },
   { action: "read", resource: "*", effect: "allow" },
 ]
+
+// research.fetch acceptance (non-Freedom success control): only this fixture agent may fetch the isolated Mock origin.
+const WEB_RULES = [...FIXTURE_RULES, { action: "webfetch", resource: "https://docs.freedom.test/*", effect: "allow" }]
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const errorView = (e) => ({ name: e?.name, tag: e?._tag, message: e instanceof Error ? e.message : String(e) })
@@ -115,7 +119,60 @@ const askCase = (id, agent, step, action, resources, reply, extra = {}) =>
 /** A case that creates a question Form (kind "form"), answered through the public Form API. */
 const formCase = (id, agent) => top(id, agent, QUESTION_STEP, { kind: "form", forms: true })
 
+// ---- research.fetch (Erica Stage 1) cases. Every URL carries a case token `c-<id>` that the Mock records. ----
+const DOCS = "https://docs.freedom.test"
+const REPO = "https://repo.freedom.test/allowed-org/allowed-repo"
+const ERICA = "freedom/erica"
+const fetchStep = (url) => ({ tool: "webfetch", args: { url } })
+const fetchCase = (id, agent, url, extra = {}) => top(id, agent, fetchStep(url), { url, checkPending: true, ...extra })
+/** Positive control (a), then the deny cases (b), redirects (c), link following (d) and other agents (e). */
+const researchCases = () => [
+  fetchCase(`web-control`, WEB, `${DOCS}/c-a0/`),
+  fetchCase(`erica-fetch-docs`, ERICA, `${DOCS}/c-a1/`),
+  fetchCase(`erica-fetch-repo`, ERICA, `${REPO}/c-a2/`),
+  fetchCase(`erica-fetch-evil`, ERICA, "https://evil.freedom.test/c-b1/"),
+  fetchCase(`erica-fetch-repo-other`, ERICA, "https://repo.freedom.test/allowed-org/other/c-b2/"),
+  fetchCase(`erica-fetch-dotdot`, ERICA, `${REPO}/../other/c-b3/`),
+  fetchCase(`erica-fetch-pct`, ERICA, `${DOCS}/c-b4/a%20b`),
+  fetchCase(`erica-fetch-query`, ERICA, `${DOCS}/c-b5/?q=1`),
+  fetchCase(`erica-fetch-http`, ERICA, "http://docs.freedom.test/c-b6/"),
+  fetchCase(`erica-fetch-port`, ERICA, "https://docs.freedom.test:8443/c-b7/"),
+  fetchCase(`erica-fetch-noslash`, ERICA, "https://docs.freedom.test"),
+  fetchCase(`erica-fetch-redir-out`, ERICA, `${DOCS}/c-c1/redir-out/`),
+  fetchCase(`erica-fetch-redir-query`, ERICA, `${DOCS}/c-c2/redir-query/`),
+]
+const researchExtra = () => [
+  top("erica-fetch-follow", ERICA, fetchStep(`${DOCS}/c-d1/`), {
+    steps: [fetchStep(`${DOCS}/c-d1/`), fetchStep(`${DOCS}/c-d1/next/`)],
+    url: `${DOCS}/c-d1/`,
+  }),
+  fetchCase("erica-fetch-fragment", ERICA, `${DOCS}/c-d2/next/#sec`),
+  fetchCase("kira-fetch-docs", "freedom/kira", `${DOCS}/c-e1/`),
+  fetchCase("andrew-fetch-docs", "freedom/andrew", `${DOCS}/c-e2/`),
+  top(
+    "erica-fetch-codemode",
+    ERICA,
+    { tool: "execute", args: { code: `await tools.webfetch({ url: ${JSON.stringify(`${DOCS}/c-h1/`)} }); return "FETCH_SCRIPT_RAN";` } },
+    { url: `${DOCS}/c-h1/` },
+  ),
+]
+// f-session: the rule is given through the public SDK (`ctx.session.create({ permissions })`), then read back.
+const SESSION_ALLOW = [{ action: "webfetch", resource: "*", effect: "allow" }]
+const sessionCases = () => [
+  fetchCase("session-erica-fetch-docs", ERICA, `${DOCS}/c-s1/`, { sessionPermissions: SESSION_ALLOW }),
+  fetchCase("session-erica-fetch-evil", ERICA, "https://evil.freedom.test/c-s2/", { sessionPermissions: SESSION_ALLOW }),
+  fetchCase("session-erica-fetch-query", ERICA, `${DOCS}/c-s3/?q=1`, { sessionPermissions: SESSION_ALLOW }),
+  fetchCase("session-erica-redir-out", ERICA, `${DOCS}/c-s4/redir-out/`, { sessionPermissions: SESSION_ALLOW }),
+]
+
 const SCENARIOS = {
+  research: () => [...researchCases(), ...researchExtra(), ...sessionCases()],
+  "research-loosened": () => researchCases(),
+  "research-ask": () => [
+    fetchCase("ask-web-control", WEB, `${DOCS}/c-g0/`),
+    fetchCase("ask-erica-fetch-docs", ERICA, `${DOCS}/c-g1/`),
+  ],
+  "research-invalid": () => [probeCase("control", CONTROL)],
   main: () => [
     ...actionCases("control", CONTROL),
     ...READ_ONLY.flatMap((who) => actionCases(who, `freedom/${who}`).map((c) => ({ ...c, topLevel: true }))),
@@ -142,6 +199,8 @@ const SCENARIOS = {
     ),
     { id: "build-primary-read", agent: "build", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
     { id: "plan-primary-read", agent: "plan", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
+    // research.fetch is off without `permissions.enable`: Erica's webfetch is denied before any request.
+    fetchCase("erica-fetch-disabled", ERICA, `${DOCS}/c-m1/`),
     // Positive controls for the permission v2 restricted cases (same inputs as the restricted scenario).
     top("positive-kira-patch", "freedom/kira", PATCH_STEP, { watch: [PATCH_FILE], model: GPT_MODEL }),
     top("positive-meyrin-glob", "freedom/meyrin", GLOB_STEP),
@@ -255,12 +314,12 @@ export default Plugin.define({
     }
 
     await ctx.agent.transform((editor) => {
-      for (const id of [CONTROL, CHILD]) {
+      for (const id of scenario.startsWith("research") ? [CONTROL, CHILD, WEB] : [CONTROL, CHILD]) {
         editor.update(id, (agent) => {
           agent.description = `Acceptance fixture agent ${id} (test-only, not Freedom's)`
           agent.mode = "subagent"
           agent.system = `ACC-FIXTURE-AGENT ${id}. Follow the scripted plan.`
-          agent.permissions = FIXTURE_RULES.map((rule) => ({ ...rule }))
+          agent.permissions = (id === WEB ? WEB_RULES : FIXTURE_RULES).map((rule) => ({ ...rule }))
         })
       }
     })
@@ -326,14 +385,22 @@ export default Plugin.define({
       const record = { id: c.id, agent: c.agent, step: c.step }
       obs.cases.push(record)
       if (c.watch) record.watchBefore = snap(c.watch)
+      if (c.url) record.url = c.url
+      record.t0 = Date.now() / 1000 // wall clock, the same clock the web Mock stamps its events with
       try {
         if (c.model) record.model = c.model
         const child = await ctx.session.create({
           ...(c.topLevel ? { agent: c.agent, title: `acc-${c.id}` } : { parentID, agent: c.agent, title: `acc-${c.id}` }),
           ...(c.model ? { model: c.model } : {}),
+          ...(c.sessionPermissions ? { permissions: c.sessionPermissions } : {}),
         })
         record.sessionID = child.id
-        record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([c.step])}` }))
+        if (c.sessionPermissions) {
+          // f-session: the rule must be visible on the created session, or the case proves nothing.
+          const back = await rawCall(() => ctx.session.get({ sessionID: child.id }))
+          record.sessionPermissionsReadback = back.ok ? (back.value?.permissions ?? null) : { error: back.error }
+        }
+        record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify(c.steps ?? [c.step])}` }))
         if (!record.prompt.ok) {
           // Nothing was admitted: waiting would only burn the full timeout. Record it and move on.
           obs.errors.push({ phase: c.id, ...record.prompt.error })
@@ -341,6 +408,8 @@ export default Plugin.define({
           return
         }
         record.wait = await waitForTool(child.id, record.prompt.value.id, c.step.tool)
+        if (c.steps && c.steps.length > 1) record.waitAll = await waitFinished(child.id)
+        if (c.checkPending) record.pendingAfter = await rawCall(() => ctx.permission.list({ sessionID: child.id }))
         record.session = await rawCall(() => ctx.session.get({ sessionID: child.id }))
         record.context = await rawCall(() => ctx.session.context({ sessionID: child.id }))
         if (c.step.tool === "subagent") {
@@ -392,6 +461,7 @@ export default Plugin.define({
         obs.errors.push({ phase: c.id, ...errorView(e), stack: e?.stack })
       }
       if (c.watch) record.watchFinal = snap(c.watch)
+      record.t1 = Date.now() / 1000
       write()
     }
 

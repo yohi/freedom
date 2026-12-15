@@ -95,7 +95,13 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
     } catch {
       subject = { kind: "UNIDENTIFIED" };
     }
-    const decision = resolveEvaluate(subject, event.action, received, policy);
+    let resources: unknown;
+    try {
+      resources = event.resources;
+    } catch {
+      resources = undefined; // an unreadable resource list is never an allowed one
+    }
+    const decision = resolveEvaluate(subject, event.action, received, policy, resources);
     if (decision.disposition !== "TIGHTEN" || decision.freedom_decision === null) return;
     const target = decision.freedom_decision;
     let applied = false;
@@ -130,10 +136,17 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
   }
   const identity = classify(event.agent);
   const tool = event.tool;
+  let call: { codemode: unknown; input: unknown };
+  try {
+    call = { codemode: event.codemode, input: event.input };
+  } catch {
+    call = { codemode: true, input: undefined }; // unreadable call data fails closed
+  }
   const decision = resolveTool(
     subjectFor(identity, (id) => deps.state(id)),
     tool,
     deps.policy ?? DEFAULT_PERMISSION_POLICY,
+    call,
   );
   if (decision.disposition !== "BLOCK") return;
   notify(deps, decision, true);

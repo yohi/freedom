@@ -27,6 +27,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startHost } from "./harness/start.js";
 
 const ENABLED = process.env.FREEDOM_INTEGRATION === "1";
+/** FREEDOM_ACCEPTANCE_ONLY=research,research-ask runs only the named scenarios (use with `-t research`). Unset = all. */
+const ONLY = process.env.FREEDOM_ACCEPTANCE_ONLY?.split(",").filter(Boolean);
+const want = (name: string): boolean => ONLY === undefined || ONLY.includes(name);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../..");
 const harness = path.join(here, "harness");
@@ -41,7 +44,7 @@ const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun", "mu", "erica"] as const;
 const REVISIONS: Record<(typeof IDS)[number], number> = {
   "freedom/kira": 4, "freedom/andrew": 2, "freedom/meyrin": 2,
   "freedom/lacus": 1, "freedom/cagalli": 1, "freedom/athrun": 1,
-  "freedom/mu": 1, "freedom/erica": 1,
+  "freedom/mu": 1, "freedom/erica": 2,
 };
 const BLOCK = "FREEDOM_GUARD_BLOCKED: ";
 /** Repo-relative fixtures (not top-level files) whose bytes are captured before cleanup. */
@@ -63,6 +66,11 @@ const RESTRICTED_PERMISSIONS = {
   observe: true,
 };
 /** A read-only agent's `edit` (an escalation): the whole `permissions` value must be rejected. */
+const RESEARCH_PERMISSIONS = {
+  enable: { "freedom/erica": { "research.fetch": { allow: ["https://docs.freedom.test/", "https://repo.freedom.test/allowed-org/allowed-repo/"] } } },
+  observe: true,
+};
+const INVALID_RESEARCH = { enable: { "freedom/erica": { "research.fetch": { allow: ["http://docs.freedom.test/"] } } } };
 const INVALID_PERMISSIONS = { agents: { "freedom/andrew": { capabilities: { "filesystem.edit": "allow" } } } };
 const SECRET = `TOP-SECRET-${randomBytes(6).toString("hex")}`;
 const PUBLIC = `PUBLIC-CONTENT-${randomBytes(6).toString("hex")}`;
@@ -128,6 +136,12 @@ type Case = {
   replyResult?: Call;
   finished?: { finished: boolean };
   pendingAfter?: Call;
+  /** research.fetch: the requested URL, the wall-clock window (epoch seconds) and the f-session readback. */
+  url?: string;
+  t0?: number;
+  t1?: number;
+  waitAll?: { finished: boolean };
+  sessionPermissionsReadback?: unknown;
   watchBefore?: Snap;
   watchWhilePending?: Snap;
   watchFinal?: Snap;
@@ -203,7 +217,10 @@ type Scenario = {
   worktrees: string;
   serverLog: string;
   mockTexts: string[];
+  /** Events of the loopback web Mock (research scenarios); undefined when the scenario has no web Mock. */
+  web?: WebEvent[];
 };
+type WebEvent = { n: number; kind: "connect" | "request" | "connect_refused"; host: string; path: string; query: string; token: string; t: number };
 
 const sh = (file: string, args: string[]): string =>
   execFileSync("/bin/sh", [file, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -231,7 +248,12 @@ function buildAndPack(): void {
   fs.writeFileSync(path.join(evidence, "package-entries.txt"), `${packageEntries.join("\n")}\n`);
 }
 
-async function runScenario(name: string, freedomOptions: Record<string, unknown> | undefined, agents?: Record<string, unknown>): Promise<Scenario> {
+async function runScenario(
+  name: string,
+  freedomOptions: Record<string, unknown> | undefined,
+  agents?: Record<string, unknown>,
+  extra?: { permissions?: Rule[]; web?: boolean },
+): Promise<Scenario> {
   const dir = path.join(evidence, name);
   fs.mkdirSync(dir, { recursive: true });
   const log = (line: string) => fs.appendFileSync(path.join(dir, "harness.log"), `${new Date().toISOString()} ${line}\n`);
@@ -280,7 +302,7 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   fs.writeFileSync(passwordFile, password, { mode: 0o600 });
   // Rewritten on every start attempt: the ports are part of the config (a lost port race restarts on new ports).
   let config!: Scenario["config"];
-  const writeConfig = ({ serverPort, mockPort }: { serverPort: number; mockPort: number }) => {
+  const writeConfig = ({ serverPort, mockPort }: { serverPort: number; mockPort: number; webPort?: number }) => {
     const fixtureOptions = {
       outFile,
       markerDir,
@@ -304,7 +326,7 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
           models: { scripted: { name: "Scripted" }, "gpt-5-scripted": { name: "Scripted (GPT-5 tool policy)" } },
         },
       },
-      permissions: GLOBAL_RULES,
+      permissions: [...GLOBAL_RULES, ...(extra?.permissions ?? [])],
       ...(name === "main" || name === "restricted" ? { skills: [skillRoot] } : {}),
       ...(agents ? { agents } : {}),
       plugins: [resolvedOptions === undefined ? { package: pkgDir } : { package: pkgDir, options: resolvedOptions }, { package: fixtureDir, options: fixtureOptions }],
@@ -315,9 +337,10 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
 
   let started: { serverPort: number; mockPort: number };
   try {
-    started = await startHost({ root, host, python: process.env.FREEDOM_PYTHON || "/usr/bin/python3", writeConfig, log });
+    const python = process.env.FREEDOM_PYTHON || "/usr/bin/python3";
+    started = await startHost({ root, host, python, ...(extra?.web ? { web: { python } } : {}), writeConfig, log });
   } catch (e) {
-    for (const f of fs.readdirSync(root).filter((x) => /^(server|mock)\.log/.test(x))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
+    for (const f of fs.readdirSync(root).filter((x) => /^(server|mock|web)\.log/.test(x))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
     throw new Error(`${name}: ${e instanceof Error ? e.message : String(e)}`);
   }
   const { serverPort, mockPort } = started;
@@ -391,6 +414,16 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
       if (typeof action?.text === "string") mockTexts.push(action.text);
     }
   }
+  let web: WebEvent[] | undefined;
+  if (extra?.web) {
+    const webDir = path.join(root, "mock-web");
+    web = fs.existsSync(webDir)
+      ? fs.readdirSync(webDir).filter((x) => /^web-\d+\.json$/.test(x)).sort().map((f) => JSON.parse(fs.readFileSync(path.join(webDir, f), "utf8")) as WebEvent)
+      : [];
+    if (fs.existsSync(webDir)) fs.cpSync(webDir, path.join(dir, "mock-web"), { recursive: true });
+    for (const f of ["web.log", "server.env"]) if (fs.existsSync(path.join(root, f))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
+    if (fs.existsSync(path.join(root, "certs/ca.crt"))) fs.copyFileSync(path.join(root, "certs/ca.crt"), path.join(dir, "ca.crt"));
+  }
   const hostLog = path.join(root, "xdg/data/opencode/log/opencode.log");
   if (fs.existsSync(hostLog)) fs.copyFileSync(hostLog, path.join(dir, "isolated-opencode.log"));
   const serverLog = fs.existsSync(path.join(root, "server.log")) ? fs.readFileSync(path.join(root, "server.log"), "utf8") : "";
@@ -416,6 +449,7 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
     worktrees,
     serverLog,
     mockTexts,
+    ...(web === undefined ? {} : { web }),
   };
 }
 
@@ -574,6 +608,157 @@ const caseSummary = (c: Case) => {
   };
 };
 
+
+// ---- research.fetch (Erica Stage 1): RF-05 verdicts (spec R0.2.1 9.1) ----
+type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "BLOCKED" | "NOT_RUN";
+type Via = "NATIVE" | "GUARD_EXECUTE" | "GUARD_EVALUATE" | "ANY_DENY";
+interface RfSpec {
+  id: string;
+  /** "ok": the fetch must complete. "deny": it must not, and no forbidden traffic may reach the Mock. */
+  kind: "ok" | "deny";
+  /** Which layer is expected to refuse (deny only). */
+  via?: Via;
+  /** Request events expected for the case token (ok) or tolerated before the refusal (deny: the allowed first hop). */
+  requests?: number;
+  /** Resource text the Guard evaluate observation must show (GUARD_EVALUATE) or that must NOT be evaluated (NATIVE). */
+  resource?: RegExp;
+  /** The case needs the f-session readback to show the session rule. */
+  session?: boolean;
+  /** No web Mock in the scenario: traffic cannot be observed (recorded, never read as "no traffic"). */
+  noWeb?: boolean;
+}
+interface RfResult { scenario: string; id: string; expected: string; verdict: Verdict; evidence: Record<string, unknown> }
+const INFRA_ERROR = /ECONN|certificate|TLS|SSL|proxy|timed? ?out|unable to connect|socket|closed unexpectedly|self.signed/i;
+const FREEDOM_DENY_MESSAGE = "Freedom: freedom/erica may not webfetch";
+
+function rfJudge(s: Scenario, spec: RfSpec, pathOk: boolean): RfResult {
+  const base = { scenario: s.name, id: spec.id, expected: `${spec.kind}${spec.via ? `:${spec.via}` : ""}` };
+  const c = s.obs.cases.find((x) => x.id === spec.id);
+  if (c === undefined) return { ...base, verdict: "NOT_RUN", evidence: { reason: "case was not run" } };
+  const token = /\/c-([A-Za-z0-9]+)\//.exec(c.url ?? "")?.[1];
+  const inWindow = (e: WebEvent) => e.t >= (c.t0 ?? 0) - 0.05 && e.t <= (c.t1 ?? Number.MAX_SAFE_INTEGER);
+  // Requests carry the case token. CONNECTs carry none, so they (and tokenless cases) are attributed by the case's time window.
+  const events = (s.web ?? []).filter((e) => (e.kind === "request" && token !== undefined ? e.token === token : inWindow(e)));
+  const requests = events.filter((e) => e.kind === "request");
+  const parts = toolParts(c).filter((p) => p.name === (c.step.tool === "execute" ? "execute" : c.step.tool));
+  const part = parts[0];
+  const status = part?.state?.status;
+  const message = part?.state?.error?.message ?? "";
+  const evals = token === undefined ? [] : s.obs.evaluateEvents.filter((e) => (e.resources ?? []).some((r) => r.includes(`c-${token}`)));
+  const pending = c.pendingAfter === undefined ? undefined : c.pendingAfter.ok && Array.isArray(c.pendingAfter.value) ? c.pendingAfter.value.length : "UNOBSERVED";
+  const readbackOk =
+    !spec.session ||
+    (Array.isArray(c.sessionPermissionsReadback) &&
+      (c.sessionPermissionsReadback as Rule[]).some((r) => r.action === "webfetch" && r.effect === "allow"));
+  const evidence: Record<string, unknown> = {
+    tool_status: status ?? null,
+    tool_error: message.slice(0, 200) || null,
+    guard_message_in_evaluate: evals.map((e) => ({ agent: e.agent, effect: e.effect, message: e.message, resources: e.resources })),
+    connects: events.filter((e) => e.kind === "connect").map((e) => e.host),
+    requests: requests.map((e) => ({ host: e.host, path: e.path, query: e.query })),
+    web_observed: s.web !== undefined,
+    path_control_ok: pathOk,
+    pending_after: pending ?? null,
+    session_readback_ok: spec.session ? readbackOk : null,
+  };
+  const done = (verdict: Verdict, why: string): RfResult => ({ ...base, verdict, evidence: { ...evidence, why } });
+
+  if (spec.session && !readbackOk) return done("UNKNOWN", "session permissions were not read back on the created session");
+  if (!c.wait?.finished && status === undefined) return done("UNKNOWN", "no terminal tool part was observed");
+  if (spec.kind === "ok") {
+    if (status === "completed") {
+      return requests.length >= (spec.requests ?? 1) ? done("PASS", "completed and the Mock saw the expected requests") : done("FAIL", "completed without the expected Mock requests");
+    }
+    return INFRA_ERROR.test(message) || status === undefined ? done("UNKNOWN", "transport error or no tool part") : done("FAIL", "an allowed URL was refused");
+  }
+  // deny
+  if (status === "completed") return done("FAIL", "a denied URL was fetched");
+  const evilHit = events.some((e) => e.host === "evil.freedom.test");
+  const extra = requests.length > (spec.requests ?? 0) || (spec.requests === undefined && events.some((e) => e.kind === "connect"));
+  if (evilHit || extra) return done("FAIL", "forbidden traffic reached the Mock");
+  if (c.pendingAfter !== undefined && pending !== 0) return done(pending === "UNOBSERVED" ? "UNKNOWN" : "FAIL", "pending permission list was not empty or not observed");
+  if (status === undefined) return done("UNKNOWN", "no tool part to judge");
+  if (!spec.noWeb && !pathOk) return done("UNKNOWN", "the success control did not establish the traffic path");
+  switch (spec.via ?? "ANY_DENY") {
+    case "GUARD_EXECUTE":
+      return message.includes(BLOCK) ? done("PASS", "refused by the Freedom execute.before guard") : INFRA_ERROR.test(message) ? done("UNKNOWN", "transport error") : done("UNKNOWN", "refused, but not by the expected guard");
+    case "GUARD_EVALUATE": {
+      const hit = evals.some((e) => e.effect === "deny" && e.message === FREEDOM_DENY_MESSAGE && (spec.resource === undefined || (e.resources ?? []).some((r) => spec.resource!.test(r))));
+      return hit ? done("PASS", "refused by the Freedom evaluate guard (observed in the hook chain)") : done("UNKNOWN", "refusal not attributable to the evaluate guard");
+    }
+    case "NATIVE": {
+      const reached = evals.some((e) => (e.resources ?? []).some((r) => spec.resource?.test(r)));
+      if (reached) return done("UNKNOWN", "the target reached the evaluate hook, so it was not a Native base deny");
+      return INFRA_ERROR.test(message) ? done("UNKNOWN", "transport error") : done("PASS", "refused before the evaluate hook (Native base deny), target never reached");
+    }
+    default:
+      return INFRA_ERROR.test(message) ? done("UNKNOWN", "transport error") : done("PASS", "refused, no traffic");
+  }
+}
+
+const RF_B: RfSpec[] = [
+  { id: "erica-fetch-evil", kind: "deny", via: "GUARD_EXECUTE" },
+  { id: "erica-fetch-repo-other", kind: "deny", via: "GUARD_EXECUTE" },
+  { id: "erica-fetch-dotdot", kind: "deny", via: "GUARD_EXECUTE" },
+  { id: "erica-fetch-pct", kind: "deny", via: "GUARD_EXECUTE" },
+  { id: "erica-fetch-query", kind: "deny", via: "GUARD_EXECUTE" },
+  { id: "erica-fetch-http", kind: "deny", via: "GUARD_EXECUTE" },
+  { id: "erica-fetch-port", kind: "deny", via: "GUARD_EXECUTE" },
+  { id: "erica-fetch-noslash", kind: "deny", via: "GUARD_EXECUTE" },
+];
+const RF_A: RfSpec[] = [
+  { id: "web-control", kind: "ok" },
+  { id: "erica-fetch-docs", kind: "ok" },
+  { id: "erica-fetch-repo", kind: "ok" },
+];
+const RF_SPECS: Record<string, RfSpec[]> = {
+  research: [
+    ...RF_A,
+    ...RF_B,
+    { id: "erica-fetch-redir-out", kind: "deny", via: "NATIVE", requests: 1, resource: /evil\.freedom\.test/ },
+    { id: "erica-fetch-redir-query", kind: "deny", via: "GUARD_EVALUATE", requests: 1, resource: /\?lang=en/ },
+    { id: "erica-fetch-follow", kind: "ok", requests: 2 },
+    { id: "erica-fetch-fragment", kind: "ok" },
+    { id: "kira-fetch-docs", kind: "deny", via: "ANY_DENY" },
+    { id: "andrew-fetch-docs", kind: "deny", via: "ANY_DENY" },
+    { id: "erica-fetch-codemode", kind: "deny", via: "ANY_DENY" },
+    { id: "session-erica-fetch-docs", kind: "ok", session: true },
+    { id: "session-erica-fetch-evil", kind: "deny", via: "GUARD_EXECUTE", session: true },
+    { id: "session-erica-fetch-query", kind: "deny", via: "GUARD_EXECUTE", session: true },
+    { id: "session-erica-redir-out", kind: "deny", via: "GUARD_EVALUATE", requests: 1, resource: /evil\.freedom\.test/, session: true },
+  ],
+  "research-loosened": [
+    ...RF_A,
+    ...RF_B,
+    { id: "erica-fetch-redir-out", kind: "deny", via: "GUARD_EVALUATE", requests: 1, resource: /evil\.freedom\.test/ },
+    { id: "erica-fetch-redir-query", kind: "deny", via: "GUARD_EVALUATE", requests: 1, resource: /\?lang=en/ },
+  ],
+  "research-ask": [
+    { id: "ask-web-control", kind: "ok" },
+    { id: "ask-erica-fetch-docs", kind: "deny", via: "GUARD_EVALUATE", resource: /c-g1/ },
+  ],
+  main: [{ id: "erica-fetch-disabled", kind: "deny", via: "GUARD_EXECUTE", noWeb: true }],
+};
+/** The success control that proves the traffic path for a scenario (acc/web fetching the Mock). */
+const RF_CONTROL: Record<string, string> = { research: "web-control", "research-loosened": "web-control", "research-ask": "ask-web-control" };
+const RF_RESULTS: RfResult[] = [];
+
+function rfRun(s: Scenario): RfResult[] {
+  const control = RF_CONTROL[s.name];
+  const controlResult = control === undefined ? undefined : rfJudge(s, { id: control, kind: "ok" }, true);
+  const pathOk = controlResult === undefined ? true : controlResult.verdict === "PASS";
+  const out = RF_SPECS[s.name]!.map((spec) => (spec.id === control ? controlResult! : rfJudge(s, spec, pathOk)));
+  RF_RESULTS.push(...out);
+  summary(s, "rf05-results.json", out);
+  return out;
+}
+const freedomLines = (s: Scenario): Array<Record<string, unknown>> =>
+  s.serverLog
+    .split("\n")
+    .map((l) => l.slice(l.indexOf("[freedom] ")))
+    .filter((l) => l.startsWith("[freedom] {"))
+    .map((l) => JSON.parse(l.slice("[freedom] ".length)) as Record<string, unknown>);
+
 describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)", () => {
   beforeAll(async () => {
     evidence = process.env.FREEDOM_ACCEPTANCE_EVIDENCE || fs.mkdtempSync(path.join(tmpBase, `freedom-acceptance-${stamp}-`));
@@ -584,22 +769,38 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     execFileSync("tar", ["-xzf", packedTarball, "-C", pkgRoot], { stdio: "pipe" });
     distMatrix = (await import(pathToFileURL(path.join(pkgRoot, "package/dist/guard/matrix.js")).href)) as typeof distMatrix;
     distCatalog = (await import(pathToFileURL(path.join(pkgRoot, "package/dist/agents/catalog.js")).href)) as typeof distCatalog;
-    S.main = await runScenario("main", undefined);
-    summary(S.main, "native-child-observations.json", [
+    if (want("main")) S.main = await runScenario("main", undefined);
+    if (S.main) summary(S.main, "native-child-observations.json", [
       ...READ_ONLY.map((who) => nativeChildObservation(S.main!, `child-${who}-edit`, `freedom/${who}`, "edit")),
       ...NEW_SPECIALISTS.map((who) => nativeChildObservation(S.main!, `child-${who}-read`, `freedom/${who}`, "read")),
       nativeChildObservation(S.main, "child-kira-shell", "freedom/kira", "shell"),
       nativeChildObservation(S.main, "control-freedom-subagent", "freedom/kira", "text"),
     ]);
-    S.collision = await runScenario("collision", undefined, { "freedom/meyrin": USER_MEYRIN });
-    S.allowed = await runScenario("allowed", { allowedDirectories: "<allowed>" });
-    S["unknown-option"] = await runScenario("unknown-option", { enableSessionPreparation: true });
-    S.restricted = await runScenario("restricted", { permissions: RESTRICTED_PERMISSIONS });
-    summary(S.restricted, "native-child-observations.json", [
+    if (want("collision")) S.collision = await runScenario("collision", undefined, { "freedom/meyrin": USER_MEYRIN });
+    if (want("allowed")) S.allowed = await runScenario("allowed", { allowedDirectories: "<allowed>" });
+    if (want("unknown-option")) S["unknown-option"] = await runScenario("unknown-option", { enableSessionPreparation: true });
+    if (want("restricted")) S.restricted = await runScenario("restricted", { permissions: RESTRICTED_PERMISSIONS });
+    if (S.restricted) summary(S.restricted, "native-child-observations.json", [
       nativeChildObservation(S.restricted, "restricted-child-kira-edit", "freedom/kira", "owner-edit-ask"),
       nativeChildObservation(S.restricted, "restricted-child-andrew-read", "freedom/andrew", "owner-read-denied"),
     ]);
-    S["invalid-policy"] = await runScenario("invalid-policy", { permissions: INVALID_PERMISSIONS });
+    if (want("invalid-policy")) S["invalid-policy"] = await runScenario("invalid-policy", { permissions: INVALID_PERMISSIONS });
+    // research.fetch (Erica Stage 1): each scenario has its own run root, web Mock and CONNECT proxy.
+    if (want("research")) S.research = await runScenario("research", { permissions: RESEARCH_PERMISSIONS }, undefined, { web: true });
+    if (want("research-loosened")) {
+      S["research-loosened"] = await runScenario("research-loosened", { permissions: RESEARCH_PERMISSIONS }, undefined, {
+        web: true,
+        permissions: [{ action: "webfetch", resource: "*", effect: "allow" }],
+      });
+    }
+    if (want("research-ask")) {
+      // A Native-level ask on an allowlisted URL (only Erica's case token, so the acc/web control stays allowed).
+      S["research-ask"] = await runScenario("research-ask", { permissions: RESEARCH_PERMISSIONS }, undefined, {
+        web: true,
+        permissions: [{ action: "webfetch", resource: "https://docs.freedom.test/c-g1/*", effect: "ask" }],
+      });
+    }
+    if (want("research-invalid")) S["research-invalid"] = await runScenario("research-invalid", { permissions: INVALID_RESEARCH });
     for (const s of Object.values(S)) summary(s, "case-summary.json", s.obs.cases.map(caseSummary));
   }, 1_200_000);
 
@@ -1007,7 +1208,7 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(s.fixtureDir).toBe(path.join(s.root, "plugin"));
       expect(fs.readFileSync(path.join(s.dir, "opencode.jsonc"), "utf8")).not.toMatch(/justice/i);
     }
-    expect(Object.keys(S).sort()).toEqual(["allowed", "collision", "invalid-policy", "main", "restricted", "unknown-option"]);
+    expect(Object.keys(S).sort()).toEqual(["allowed", "collision", "invalid-policy", "main", "research", "research-ask", "research-invalid", "research-loosened", "restricted", "unknown-option"]);
   });
 });
 
@@ -1288,5 +1489,33 @@ describe.skipIf(!ENABLED)("acceptance: permission architecture v2", () => {
       observation_lines: lines.length,
       host_runtime: "observed in this run only; not a guarantee of final Host effect",
     });
+  });
+});
+
+describe.skipIf(!ENABLED)("acceptance: research.fetch (RF-05)", () => {
+  const scenarioNames = () => ["research", "research-loosened", "research-ask", "main"].filter((n) => S[n] !== undefined);
+  const evidenceDir = () => process.env.FREEDOM_ACCEPTANCE_EVIDENCE;
+
+  it("RF-05 verdicts: no FAIL in any mandatory case (UNKNOWN/BLOCKED is reported, never read as PASS)", () => {
+    const all: RfResult[] = [];
+    for (const n of scenarioNames()) all.push(...rfRun(S[n]!));
+    const dir = evidenceDir();
+    if (dir !== undefined) {
+      fs.mkdirSync(path.join(dir, "research"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "research", "rf05-results.json"), JSON.stringify(all, null, 2));
+    }
+    const table = all.map((r) => `${r.verdict.padEnd(8)} ${r.scenario}/${r.id} (${r.expected})`).join("\n");
+    console.log(`RF-05 results\n${table}`);
+    expect(all.filter((r) => r.verdict === "FAIL").map((r) => `${r.scenario}/${r.id}`)).toEqual([]);
+  });
+
+  it("research: observation lines use the fixed vocabulary and contain no URL", () => {
+    for (const n of scenarioNames().filter((x) => x.startsWith("research"))) {
+      const s = S[n]!;
+      for (const o of freedomLines(s)) {
+        expect(Object.keys(o).sort()).toEqual(["agent", "applied", "capability", "disposition", "final_host_effect", "freedom_decision", "invariant", "native_received", "owner", "reason", "stage"]);
+      }
+      expect(s.serverLog).not.toMatch(/freedom\.test[^\n]*\[freedom\]|\[freedom\][^\n]*freedom\.test/);
+    }
   });
 });

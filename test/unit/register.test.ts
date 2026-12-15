@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AGENT_SPECS, markerFor, type AgentSpec } from "../../src/agents/catalog.js";
 import { AgentRegistry } from "../../src/agents/register.js";
 import { rulesFor, type Rule } from "../../src/guard/matrix.js";
+import { nativeFetchRules } from "../../src/guard/fetch-url.js";
 import { parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
 import { G3_CONFIRMED, createNativePort, type FreedomContext } from "../../src/native.js";
 
@@ -1042,5 +1043,36 @@ describe("AgentRegistry owner policy projection", () => {
     await registry.register();
     await registry.recheck();
     expect(await registry.status(kira.id)).toMatchObject({ state: "VERIFIED" });
+  });
+});
+
+describe("AgentRegistry research.fetch projection", () => {
+  const allow = ["https://docs.freedom.test/", "https://repo.freedom.test/org/repo/"];
+  const parsed = parsePermissionPolicy({ enable: { "freedom/erica": { "research.fetch": { allow } } } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const erica = AGENT_SPECS.find((s) => s.id === "freedom/erica")!;
+  const projected = [...rulesFor("read-only"), ...nativeFetchRules(allow)];
+
+  it("Erica alone carries the allowlist rules after the baseline; every other agent keeps the baseline", async () => {
+    const fake = new Fake(allGood);
+    await new AgentRegistry(createNativePort(fake.ctx()), undefined, parsed.policy).register();
+    for (const s of AGENT_SPECS) {
+      const ed = makeEditor([]);
+      fake.registrationFor(s.id)!.cb(ed.editor);
+      expect(ed.agents.get(s.id)!.permissions).toEqual(s.id === erica.id ? projected : [...rulesFor(s.role)]);
+    }
+  });
+
+  it("integrity still matches Erica carrying the projected rules", async () => {
+    const script: AgentScript = (id) => {
+      const s = AGENT_SPECS.find((x) => x.id === id)!;
+      const info = freedomInfo(s);
+      if (id === erica.id) info.permissions.push(...nativeFetchRules(allow).map((r) => ({ ...r })));
+      return info;
+    };
+    const registry = new AgentRegistry(createNativePort(new Fake(script).ctx()), undefined, parsed.policy);
+    await registry.register();
+    await registry.recheck();
+    expect(await registry.status(erica.id)).toMatchObject({ state: "VERIFIED" });
   });
 });

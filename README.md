@@ -28,11 +28,11 @@ mandatory approval stages or an orchestrator.
 Each has role-based permissions enforced by the Permission Guard. No model is
 fixed, so the host's model selection applies. It works without Justice.
 
-Mu and Erica return analysis only. Neither runs commands, fetches external
-sources, delegates work, or approves work on the Human Owner's behalf. Erica
-uses only supplied materials and permitted local sources; when fresher
-information is needed, she identifies what should be obtained rather than
-retrieving it.
+Mu and Erica return analysis only. Neither runs commands, delegates work, or
+approves work on the Human Owner's behalf. Mu does not fetch external sources.
+Erica uses supplied materials and permitted local sources. By default she
+cannot fetch anything; only an Owner-managed HTTPS allowlist can let her fetch
+public documents (see [Research fetch](#research-fetch-erica)).
 
 ## Status
 
@@ -63,7 +63,9 @@ intended to be available as a GitHub Release asset.
   [Owner permission policy](#owner-permission-policy)).
 - Unknown option keys: Freedom logs an error and registers nothing.
 - No option widens permissions, disables the guard, or enables Session
-  Preparation. An invalid `permissions` value is rejected as a whole: nothing
+  Preparation. The one exception is `permissions.enable`, which lets only
+  `freedom/erica` use `webfetch` for URLs inside an Owner allowlist
+  (see [Research fetch](#research-fetch-erica)). An invalid `permissions` value is rejected as a whole: nothing
   is registered and there is no silent fallback to the defaults.
 
 ## Usage
@@ -166,6 +168,102 @@ Limits (not guaranteed by this option):
   are not covered.
 - Additional capabilities, final authorization, per-resource control and
   persistent audit are follow-up work (issues #14 to #16, on hold).
+
+### Research fetch (Erica)
+
+`research.fetch` is off by default. Only `freedom/erica` can be enabled, only
+for `webfetch`, and only for URLs under an Owner-managed HTTPS allowlist. It
+is a separate contract: the restrict-only `agents` settings above still accept
+only the six capabilities (writing `research.fetch` there is rejected), and an
+invalid `enable` rejects the whole `permissions` value.
+
+```jsonc
+{
+  "package": "@yohi/freedom@<version>",
+  "options": {
+    "permissions": {
+      "enable": {
+        "freedom/erica": {
+          "research.fetch": {
+            "allow": [
+              "https://docs.aws.amazon.com/",
+              "https://github.com/anomalyco/opencode/"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Allowlist entries (1 to 32, at most 256 characters, no duplicates):
+
+- `https` only, a lowercase host with at least two labels, an optional path,
+  and a trailing `/` (write directories with the slash).
+- No port, user info, query, fragment, `%`, `*`, `?`, backslash, spaces, dot
+  segments, IP literals, `localhost` or internal names (`.local`, `.internal`,
+  `.lan`, `.corp`, ...).
+- A URL is allowed when it starts with an entry and is already in canonical
+  form. Query strings and percent-encoded paths (for example file names with
+  spaces) are not fetchable. A URL without the trailing slash of its entry
+  (`https://docs.aws.amazon.com`) is denied. A `#fragment` link is fetched
+  without the fragment.
+
+How it is enforced (N = Native rule, G = Freedom guard only, C = your
+operating conditions; Freedom does not check C):
+
+| Concern | Strength |
+| --- | --- |
+| Other hosts and paths, `..`, `%`, tab/LF/CR, redirect targets | N + G |
+| Query, URL length, non-canonical form | G only |
+| `ask` from Native, Managed Policy, session rules or other plugins | G: becomes `deny` |
+| DNS, proxy, TLS settings | C |
+| Information placed in an allowed URL path | C |
+
+Freedom never creates an `ask`. An `ask` that arrives for Erica's `webfetch`
+(even inside the allowlist) is tightened to `deny`, and Freedom never replies
+to an approval, changes what "always" saves, or edits saved approvals. An
+Owner-set `ask` mode is on hold. Organizations whose Managed Policy requires
+approval for `webfetch` cannot use this fetch (fail closed).
+
+Known limits (not guaranteed):
+
+- R-1: Config or session rules that allow `webfetch` can loosen the Native
+  denies; the guard then tightens, but a later plugin hook can undo that.
+- R-2: Freedom cannot check DNS resolution, `/etc/hosts`, proxy variables,
+  disabled TLS verification or extra CAs, and does not check destination IPs.
+- R-3: Data placed in an allowed path reaches the site operator (and anyone who
+  can see its access logs or traffic pages). The Prompt is not a guarantee.
+- R-4: Query, length and canonical-form checks are guard-only and can be
+  bypassed by a later plugin hook even without any session rule.
+- R-5: A saved approval that already allows an origin can resolve an `ask` to
+  `allow` before Freedom sees it. Inside the allowlist that stays `allow`.
+
+Initial use conditions (you confirm these; Freedom does not):
+
+- U-1: no other plugin registers `permission` evaluate or `tool` execute.before
+  hooks, or you have confirmed it does not loosen or rewrite Erica's `webfetch`.
+- U-2: no session rule or config rule (global, project, agent) sets `webfetch`
+  or `*` to allow or ask for Erica, in primary and child sessions; never choose
+  "always" for her `webfetch`.
+- U-3: DNS, `/etc/hosts` and proxy settings are trusted, TLS verification is on
+  and there are no untrusted extra CAs.
+- U-4: only public information is given to Erica, in primary and child
+  sessions, including context inherited from a parent agent or session.
+- U-5: restrict what she can read. For fetch-only use, deny her
+  `filesystem.read`, `filesystem.search` and `skill.load` with the restrict-only
+  `agents` setting. Otherwise confirm that her workspace and every skill she can
+  load contain only public data. Her default `.env` approvals are not enough:
+  the default `grep` and `glob` also reach `.env` content.
+
+Hold conditions: do not enable it where U-1 to U-5 cannot be confirmed, on any
+host other than OpenCode v2.5.1, or where unattended runs must still need a
+human approval each time. Whether it is released or enabled in a normal
+environment is the Owner's decision; passing the isolated acceptance does not
+decide it.
+
+Not included (follow-up, on hold): `websearch`, MCP tools, Owner-set `ask`.
 
 ### Permission Guard
 

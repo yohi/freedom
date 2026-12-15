@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AGENT_SPECS } from "../../src/agents/catalog.js";
 import { CAPABILITIES, invariantFor, type CapabilityID, type Effect } from "../../src/guard/capabilities.js";
 import { DEFAULT_PERMISSION_POLICY, parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
+import { fetchAllowFor } from "../../src/guard/policy.js";
 import { resolveEvaluate, resolveTool, type DecisionSubject } from "../../src/guard/resolver.js";
 
 const rank: Record<Effect, number> = { allow: 0, ask: 1, deny: 2 };
@@ -24,7 +25,7 @@ const COLLIDED: DecisionSubject = { kind: "COLLIDED_DISPOSED" };
 describe("resolveEvaluate", () => {
   it("monotonic rank for every role capability and valid restriction", () => {
     for (const spec of AGENT_SPECS) {
-      for (const cap of CAPABILITIES) {
+      for (const cap of CAPABILITIES.filter((c) => c.id !== "research.fetch")) {
         const inv = invariantFor(spec.role, cap.id);
         for (const owner of EFFECTS.filter((e) => rank[e] >= rank[inv])) {
           const policy = policyOf(spec.id, { [cap.id]: owner });
@@ -63,7 +64,7 @@ describe("resolveEvaluate", () => {
 
   it("unknown action and effect fail closed", () => {
     const kira = managed("freedom/kira");
-    for (const action of ["constructor", "__proto__", "execute", "webfetch", "", undefined, null, {}, 3]) {
+    for (const action of ["constructor", "__proto__", "execute", "", undefined, null, {}, 3]) {
       const d = resolveEvaluate(kira, action, "allow", DEFAULT_PERMISSION_POLICY);
       expect(d.freedom_decision).toBe("deny");
       expect(d.capability).toBe("UNKNOWN");
@@ -172,5 +173,98 @@ describe("resolveTool", () => {
       );
       expect(d.final_host_effect).toBe("UNKNOWN");
     }
+  });
+});
+
+describe("research.fetch resolution (Erica, enabled)", () => {
+  const A = "https://docs.freedom.test/";
+  const policy = (() => {
+    const r = parsePermissionPolicy({ enable: { "freedom/erica": { "research.fetch": { allow: [A, "https://repo.freedom.test/org/repo/"] } } } });
+    if (!r.ok) throw new Error(r.error);
+    return r.policy;
+  })();
+  const erica = managed("freedom/erica");
+  const ok = `${A}next/`;
+
+  it("allows only when every resource is an allowed URL and the received effect is allow", () => {
+    const d = resolveEvaluate(erica, "webfetch", "allow", policy, [ok]);
+    expect([d.freedom_decision, d.disposition, d.reason, d.capability]).toEqual(["allow", "UNCHANGED", "NATIVE_UNCHANGED", "research.fetch"]);
+    for (const resources of [[ok, "https://evil.test/"], [], undefined, "x", [ok, 1], ["https://docs.freedom.test/a?x=1"]]) {
+      const x = resolveEvaluate(erica, "webfetch", "allow", policy, resources);
+      expect([x.freedom_decision, x.disposition, x.reason]).toEqual(["deny", "TIGHTEN", "RESOURCE_NOT_ALLOWED"]);
+    }
+  });
+
+  it("denies a received ask, inside or outside the allowlist", () => {
+    for (const resources of [[ok], ["https://evil.test/"], undefined]) {
+      const d = resolveEvaluate(erica, "webfetch", "ask", policy, resources);
+      expect([d.freedom_decision, d.disposition, d.reason]).toEqual(["deny", "TIGHTEN", "ASK_NOT_SUPPORTED"]);
+    }
+  });
+
+  it("keeps a received deny and fails closed on an unknown effect", () => {
+    const d = resolveEvaluate(erica, "webfetch", "deny", policy, [ok]);
+    expect([d.freedom_decision, d.disposition]).toEqual(["deny", "UNCHANGED"]);
+    for (const received of [undefined, "ALLOW", 1]) {
+      const x = resolveEvaluate(erica, "webfetch", received, policy, [ok]);
+      expect([x.freedom_decision, x.reason]).toEqual(["deny", "UNKNOWN_EFFECT"]);
+    }
+  });
+
+  it("never loosens: the result rank is at least the received rank for every input", () => {
+    for (const received of EFFECTS) {
+      for (const resources of [[ok], ["https://evil.test/"], [], undefined]) {
+        const d = resolveEvaluate(erica, "webfetch", received, policy, resources);
+        expect(rank[d.freedom_decision!]).toBeGreaterThanOrEqual(rank[received]);
+      }
+    }
+  });
+
+  it("is deny by invariant for Erica without enable and for every other agent, even with an allowlist", () => {
+    for (const spec of AGENT_SPECS) {
+      const p = spec.id === "freedom/erica" ? DEFAULT_PERMISSION_POLICY : policy;
+      expect(fetchAllowFor(p, spec)).toEqual([]);
+      const d = resolveEvaluate(managed(spec.id), "webfetch", "allow", p, [ok]);
+      expect([d.freedom_decision, d.reason, d.capability]).toEqual(["deny", "INVARIANT_LIMIT", "research.fetch"]);
+      const t = resolveTool(managed(spec.id), "webfetch", p, { codemode: false, input: { url: ok } });
+      expect([t.disposition, t.reason]).toEqual(["BLOCK", "INVARIANT_LIMIT"]);
+    }
+  });
+
+  it("passes non-Freedom and disposed-collision agents through, and treats UNIDENTIFIED as before", () => {
+    expect(resolveEvaluate(NON, "webfetch", "allow", policy, ["https://evil.test/"]).disposition).toBe("PASS_THROUGH");
+    expect(resolveEvaluate(COLLIDED, "webfetch", "allow", policy, ["https://evil.test/"]).disposition).toBe("PASS_THROUGH");
+    expect(resolveEvaluate(UNIDENTIFIED, "webfetch", "allow", policy, [ok]).freedom_decision).toBe("ask");
+  });
+
+  it("execute.before requires an allowed url, a non-Code-Mode call and a plain input", () => {
+    const pass = (call: unknown) => resolveTool(erica, "webfetch", policy, call as never);
+    for (const url of [ok, `${ok}#sec`]) {
+      const d = pass({ codemode: false, input: { url, format: "markdown" } });
+      expect([d.disposition, d.freedom_decision, d.reason]).toEqual(["REQUIRE_NATIVE", "allow", "NATIVE_REQUIRED"]);
+    }
+    const blocked = [
+      { codemode: true, input: { url: ok } },
+      { codemode: false, input: { url: "https://evil.test/" } },
+      { codemode: false, input: { url: `${ok}?q=1` } },
+      { codemode: false, input: { url: `${A}a%20b` } },
+      { codemode: false, input: { url: 12 } },
+      { codemode: false, input: {} },
+      { codemode: false, input: null },
+      { codemode: false, input: [ok] },
+      { codemode: false, input: ok },
+      { codemode: false, input: Object.defineProperty({}, "url", { get: () => ok }) },
+      { codemode: false },
+      undefined,
+    ];
+    for (const call of blocked) {
+      const d = pass(call);
+      expect([d.disposition, d.reason]).toEqual(["BLOCK", "RESOURCE_NOT_ALLOWED"]);
+    }
+  });
+
+  it("leaves the other tools' tool decisions unchanged when no call argument is given", () => {
+    expect(resolveTool(managed("freedom/kira"), "edit", DEFAULT_PERMISSION_POLICY).disposition).toBe("REQUIRE_NATIVE");
+    expect(resolveTool(managed("freedom/andrew"), "edit", DEFAULT_PERMISSION_POLICY).reason).toBe("INVARIANT_LIMIT");
   });
 });
