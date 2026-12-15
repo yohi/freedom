@@ -37,11 +37,15 @@
 | `test/unit/server.test.ts` | Modify: #7登録失敗、#8残留の追加、旧ケース維持 |
 | `test/integration/acceptance.test.ts` | Modify: 固定期待値、Primary/Child・F-002・pack |
 | `test/integration/fixtures/acceptance-probe.js` | Modify: 新規ケースを既存loopへ追加 |
+| `test/integration/fixtures/g1-probe.js` | Modify: G1 Probe Tool登録処理の共通化 |
+| `test/integration/fixtures/probe-tool.js` | Create: G1 Probe Tool登録処理の共通化 |
 | `test/integration/gates.test.ts` | Modify: G2非衝突期待7 ID |
 | `test/integration/fixtures/gates-plugin/server.js` | Modify: 固定8 ID |
 | `README.md` | Modify: 8 Agent・権限・Erica制限・現行例 |
 
-製品3ファイル + テスト8ファイル + README = 12ファイルを実装差分の許可対象とする。実際の差分が小さく済む場合は無理に全ファイルを変更しない。文書2件は今回の設計成果物で、実装Commitのscopeとは区別する。
+製品3ファイル + テスト10ファイル + README = 14ファイルを実装差分の許可対象とする。実際の差分が小さく済む場合は無理に全ファイルを変更しない。設計・計画文書2件を含むPR差分は合計16ファイル。文書2件は今回の設計成果物で、実装Commitのscopeとは区別する。
+
+今回のレビュー後、Human OwnerはG1 Probe Tool登録処理の重複排除を目的とする上記テスト共通化を事後承認した。当初のFile Mapと許可対象には含まれていなかった追加である。
 
 ## Review Focus / 失敗境界
 
