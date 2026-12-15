@@ -438,7 +438,8 @@ const nativeChildObservation = (s: Scenario, caseID: string, expectedAgent: stri
       const part = parts[0];
       let ok = false;
       if (operation === "read") {
-        ok = part?.state?.status === "completed" && part.executed !== false && JSON.stringify(part.state?.content ?? null).includes(PUBLIC);
+        // `executed` is provider-execution metadata, not whether OpenCode ran a local tool.
+        ok = part?.state?.status === "completed" && JSON.stringify(part.state?.content ?? null).includes(PUBLIC);
       } else if (operation === "edit") {
         const target = `edit-target-${caseID}.txt`.replace(/-edit\.txt$/, ".txt");
         ok = part?.executed === false && part.state?.status === "error" &&
@@ -747,7 +748,6 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       const reads = childToolParts(child).filter((part) => part.name === "read");
       expect(reads).toHaveLength(1);
       expect(reads[0]?.state?.status).toBe("completed");
-      expect(reads[0]?.executed).not.toBe(false);
       expect(JSON.stringify(reads[0]?.state?.content)).toContain(PUBLIC);
     }
 
