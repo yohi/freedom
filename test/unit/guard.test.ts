@@ -96,11 +96,28 @@ describe("classify / guardedRole", () => {
 });
 
 describe("onEvaluate", () => {
-  it("denies action outside ceiling", async () => {
-    const e = evalEvent({ agent: "freedom/andrew", action: "shell", effect: "allow" });
+  it.each([
+    {
+      agent: "freedom/andrew",
+      action: "shell",
+      effect: "allow" as const,
+      expected: "deny",
+      message: "Freedom: freedom/andrew may not shell",
+      name: "denies action outside ceiling",
+    },
+    {
+      agent: "freedom/kira",
+      action: "shell",
+      effect: "allow" as const,
+      expected: "ask",
+      message: "Freedom: freedom/kira requires approval for shell",
+      name: "caps implementer shell allow to ask",
+    },
+  ])("$name", async ({ agent, action, effect, expected, message }) => {
+    const e = evalEvent({ agent, action, effect });
     await onEvaluate(e, deps());
-    expect(e.effect).toBe("deny");
-    expect(e.message).toBe("Freedom: freedom/andrew may not shell");
+    expect(e.effect).toBe(expected);
+    expect(e.message).toBe(message);
   });
 
   it("keeps allowed action", async () => {
@@ -108,13 +125,6 @@ describe("onEvaluate", () => {
     await onEvaluate(e, deps());
     expect(e.effect).toBe("ask");
     expect(e.message).toBeUndefined();
-  });
-
-  it("caps implementer shell allow to ask", async () => {
-    const e = evalEvent({ agent: "freedom/kira", action: "shell", effect: "allow" });
-    await onEvaluate(e, deps());
-    expect(e.effect).toBe("ask");
-    expect(e.message).toBe("Freedom: freedom/kira requires approval for shell");
   });
 
   it("keeps implementer shell ask", async () => {

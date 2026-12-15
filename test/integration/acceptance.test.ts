@@ -196,6 +196,7 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   const pkgDir = path.join(pkgParent, "package");
   const fixtureDir = path.join(root, "plugin");
   fs.copyFileSync(path.join(here, "fixtures/acceptance-probe.js"), path.join(fixtureDir, "server.js"));
+  fs.copyFileSync(path.join(here, "fixtures/probe-tool.js"), path.join(fixtureDir, "probe-tool.js"));
   const markerDir = path.join(root, "markers");
   fs.mkdirSync(markerDir);
   const allowedDir = path.join(root, "allowed");

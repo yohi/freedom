@@ -411,6 +411,7 @@ describe.skipIf(!ENABLED)("gate-G1-execute-before-blocks", () => {
     const version = runner("exec", root, host, "--version");
     fs.writeFileSync(path.join(g1Evidence, "host-version.txt"), `${version}\n`);
     fs.copyFileSync(path.join(here, "fixtures/g1-probe.js"), path.join(root, "plugin/server.js"));
+    fs.copyFileSync(path.join(here, "fixtures/probe-tool.js"), path.join(root, "plugin/probe-tool.js"));
     markerDir = path.join(root, "markers");
     fs.mkdirSync(markerDir);
 

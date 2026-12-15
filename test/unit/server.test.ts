@@ -264,30 +264,19 @@ describe("plugin entry", () => {
     spy.mockRestore();
   });
 
-  it("unconfirmed Athrun withdrawal leaves guard installed and is never retried", async () => {
+  it.each([
+    { agent: "Athrun", id: 6, idName: "freedom/athrun" },
+    { agent: "Erica", id: 8, idName: "freedom/erica" },
+  ])("unconfirmed $agent withdrawal leaves guard installed and is never retried", async ({ id, idName }) => {
     const spy = quiet();
-    const { ctx, disposed, disposeCalls } = makeCtx({}, { agentDispose: [6] });
+    const { ctx, disposed, disposeCalls } = makeCtx({}, { agentDispose: [id] });
     const cleanup = await setup(ctx);
     await cleanup();
-    expect(disposed).toEqual(AGENTS.filter((a) => a !== "agent#6"));
+    expect(disposed).toEqual(AGENTS.filter((a) => a !== `agent#${id}`));
     for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
-    expect(logged(spy).some((l) => l.includes("freedom/athrun") && l.includes("guard stays"))).toBe(true);
+    expect(logged(spy).some((l) => l.includes(idName) && l.includes("guard stays"))).toBe(true);
     await cleanup();
-    expect(disposeCalls["agent#6"]).toBe(1);
-    for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
-    spy.mockRestore();
-  });
-
-  it("unconfirmed Erica withdrawal leaves guard installed and is never retried", async () => {
-    const spy = quiet();
-    const { ctx, disposed, disposeCalls } = makeCtx({}, { agentDispose: [8] });
-    const cleanup = await setup(ctx);
-    await cleanup();
-    expect(disposed).toEqual(AGENTS.filter((a) => a !== "agent#8"));
-    for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
-    expect(logged(spy).some((l) => l.includes("freedom/erica") && l.includes("guard stays"))).toBe(true);
-    await cleanup();
-    expect(disposeCalls["agent#8"]).toBe(1);
+    expect(disposeCalls[`agent#${id}`]).toBe(1);
     for (const g of GUARD) expect(disposeCalls[g]).toBeUndefined();
     spy.mockRestore();
   });
