@@ -10,7 +10,7 @@ const EFFECTS: Effect[] = ["allow", "ask", "deny"];
 const managed = (id: string): DecisionSubject => {
   const spec = AGENT_SPECS.find((s) => s.id === id);
   if (spec === undefined) throw new Error(id);
-  return { kind: "MANAGED", spec };
+  return { kind: "MANAGED", spec, registryVerified: id === "freedom/erica" };
 };
 const policyOf = (id: string, c: Record<string, string>): PermissionPolicy => {
   const r = parsePermissionPolicy({ agents: { [id]: { capabilities: c } } });
@@ -261,6 +261,40 @@ describe("research.fetch resolution (Erica, enabled)", () => {
       const d = pass(call);
       expect([d.disposition, d.reason]).toEqual(["BLOCK", "RESOURCE_NOT_ALLOWED"]);
     }
+  });
+
+  it("accepts only Object.prototype or null-prototype inputs without invoking accessors", () => {
+    const decide = (input: unknown) => resolveTool(erica, "webfetch", policy, { codemode: false, input });
+    const nullPrototype = Object.assign(Object.create(null) as object, { url: ok });
+    class Input {
+      url = ok;
+    }
+    let getterCalls = 0;
+    const accessor = Object.defineProperty({}, "url", {
+      get() {
+        getterCalls++;
+        return ok;
+      },
+    });
+    const badPrototype = Object.create({ url: ok });
+    const throwingPrototype = new Proxy({ url: ok }, {
+      getPrototypeOf() {
+        throw new Error("unreadable prototype");
+      },
+    });
+    const throwingDescriptor = new Proxy({ url: ok }, {
+      getOwnPropertyDescriptor() {
+        throw new Error("unreadable descriptor");
+      },
+    });
+
+    for (const input of [{ url: ok }, nullPrototype]) {
+      expect(decide(input).disposition).toBe("REQUIRE_NATIVE");
+    }
+    for (const input of [new Input(), accessor, badPrototype, throwingPrototype, throwingDescriptor]) {
+      expect(decide(input).disposition).toBe("BLOCK");
+    }
+    expect(getterCalls).toBe(0);
   });
 
   it("leaves the other tools' tool decisions unchanged when no call argument is given", () => {

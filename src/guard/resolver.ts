@@ -4,7 +4,7 @@ import { fetchURLAllowed } from "./fetch-url.js";
 import { fetchAllowFor, ownerEffect, type PermissionPolicy } from "./policy.js";
 
 export type DecisionSubject =
-  | { kind: "MANAGED"; spec: AgentSpec }
+  | { kind: "MANAGED"; spec: AgentSpec; registryVerified?: boolean }
   | { kind: "UNIDENTIFIED" }
   | { kind: "NON_FREEDOM" }
   | { kind: "COLLIDED_DISPOSED" };
@@ -20,7 +20,8 @@ export type Reason =
   | "NOT_MANAGED"
   | "NATIVE_REQUIRED"
   | "RESOURCE_NOT_ALLOWED"
-  | "ASK_NOT_SUPPORTED";
+  | "ASK_NOT_SUPPORTED"
+  | "AGENT_UNVERIFIED";
 export type Disposition = "UNCHANGED" | "TIGHTEN" | "BLOCK" | "PASS_THROUGH" | "REQUIRE_NATIVE";
 
 export interface Decision {
@@ -71,6 +72,7 @@ export function resolveEvaluate(subject: DecisionSubject, action: unknown, recei
     // research.fetch, enabled (spec 6.3): allow only for allowed URLs; a received ask is never kept or created.
     const extra = { invariant, owner };
     if (known === "ask") return settle("deny", "ASK_NOT_SUPPORTED", extra);
+    if (subject.registryVerified !== true) return settle("deny", "AGENT_UNVERIFIED", extra);
     const list: unknown = resources;
     const inside = Array.isArray(list) && list.length > 0 && list.every((r: unknown) => fetchURLAllowed(r, allow));
     return settle(inside ? "allow" : "deny", inside ? "NATIVE_UNCHANGED" : "RESOURCE_NOT_ALLOWED", extra);
@@ -87,9 +89,16 @@ export function resolveEvaluate(subject: DecisionSubject, action: unknown, recei
 /** Pure decision for `tool.execute.before`. allow/ask are never a final permission, only REQUIRE_NATIVE. */
 /** The url of a plain-object tool input, read without running an accessor; undefined when absent or not a string. */
 function inputURL(input: unknown): string | undefined {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
-  const d = Object.getOwnPropertyDescriptor(input, "url");
-  return d !== undefined && "value" in d && typeof d.value === "string" ? d.value : undefined;
+  if (typeof input !== "object" || input === null) return undefined;
+  try {
+    if (Array.isArray(input)) return undefined;
+    const prototype = Object.getPrototypeOf(input);
+    if (prototype !== Object.prototype && prototype !== null) return undefined;
+    const d = Object.getOwnPropertyDescriptor(input, "url");
+    return d !== undefined && "value" in d && typeof d.value === "string" ? d.value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function resolveTool(
@@ -114,6 +123,9 @@ export function resolveTool(
   const owner = ownerEffect(policy, subject.spec, capability);
   const allow = capability === "research.fetch" ? fetchAllowFor(policy, subject.spec) : [];
   if (allow.length > 0) {
+    if (subject.registryVerified !== true) {
+      return make({ ...base, invariant, owner, freedom_decision: "deny", reason: "AGENT_UNVERIFIED", disposition: "BLOCK" });
+    }
     // research.fetch, enabled: the call must be direct (not Code Mode) and carry an allowed url (fragment ignored, as the host does).
     const url = call === undefined || call.codemode === true ? undefined : inputURL(call.input)?.split("#")[0];
     if (!fetchURLAllowed(url, allow)) {

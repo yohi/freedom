@@ -722,4 +722,42 @@ describe("research.fetch guard (Erica, enabled)", () => {
       ["research.fetch", "ASK_NOT_SUPPORTED"],
     ]);
   });
+
+  it("requires a verified Erica registry state for evaluate and execute.before", async () => {
+    for (const state of STATES.filter((state) => state !== "VERIFIED" && state !== "COLLIDED_DISPOSED")) {
+      const d = withPolicy(fetchPolicy, undefined, state);
+      const evaluate = ev("allow", [`${A}next/`]);
+
+      await onEvaluate(evaluate, d);
+      expect(evaluate.effect, `evaluate with ${state}`).toBe("deny");
+      await expectBlocked(onExecuteBefore(tool(`${A}next/`), d));
+    }
+  });
+
+  it("fails closed when registry state lookup throws", async () => {
+    const d = { ...withPolicy(fetchPolicy), state: () => { throw new Error("registry unavailable"); } };
+    const evaluate = ev("allow", [`${A}next/`]);
+
+    await onEvaluate(evaluate, d);
+    expect(evaluate.effect).toBe("deny");
+    await expectBlocked(onExecuteBefore(tool(`${A}next/`), d));
+  });
+
+  it("stops allowing after a verified registry becomes UNKNOWN, without loosening native deny", async () => {
+    let state: AgentState = "VERIFIED";
+    const d = { ...withPolicy(fetchPolicy), state: () => state };
+    const allowed = ev("allow", [`${A}next/`]);
+    await onEvaluate(allowed, d);
+    expect(allowed.effect).toBe("allow");
+
+    state = "UNKNOWN";
+    const lost = ev("allow", [`${A}next/`]);
+    await onEvaluate(lost, d);
+    expect(lost.effect).toBe("deny");
+    await expectBlocked(onExecuteBefore(tool(`${A}next/`), d));
+
+    const nativeDeny = ev("deny", [`${A}next/`]);
+    await onEvaluate(nativeDeny, d);
+    expect(nativeDeny.effect).toBe("deny");
+  });
 });

@@ -196,6 +196,7 @@ evaluate（`action === "webfetch"`）:
 - Erica以外の管理Agentは、従来どおり invariant deny（reason INVARIANT_LIMIT）。
 - Ericaでenableなしは deny（INVARIANT_LIMIT）。
 - Ericaでenableありは、`resources` が1件以上かつ全件 `fetchURLAllowed` を満たせば limit=allow、そうでなければ deny（新reason `RESOURCE_NOT_ALLOWED`）。
+- EricaのRegistry状態が `VERIFIED` でない場合はdenyする。状態取得失敗もdenyとし、`UNKNOWN`・`MISSING`・`COLLIDED_PENDING`・`UNRESOLVED`への遷移後は許可例外を適用しない。`COLLIDED_DISPOSED` は既存のPASS_THROUGH契約を維持する。`VERIFIED` はAgentの起源認証やHost最終認可を保証しない。
 - 受領値が allow なら limit を、deny なら deny を、**ask なら許可内外を問わず deny**（新reason `ASK_NOT_SUPPORTED`）を返す（§6.6）。未知effectは既存どおり deny。いずれもNativeの受領値より緩めない。
 - Freedomはaskを生成しない。
 
@@ -203,9 +204,11 @@ execute.before（`tool === "webfetch"`）:
 
 - `codemode === true` はBLOCK（Host側も `codemode:false` だが、多重に拒否する）。
 - Erica以外、enableなし、`input` がplain objectでない、`input.url` が文字列でない、`input.url.split("#")[0]` が `fetchURLAllowed` を満たさない場合はBLOCK（`GUARD_BLOCKED`）。H9により、throwで後段hookの書換えも止まる。
+- EricaのRegistry状態が `VERIFIED` でない場合、または状態取得に失敗した場合もBLOCKする。初回確認中は既存Registry lifecycleに従い、確認完了前の取得を許可しない。
+- `input` は `Object.prototype` または `null` prototypeのobjectだけを受け付ける。独自prototype・class instanceは拒否し、accessorは実行せず、prototype・descriptor取得時の例外はBLOCKとして扱う。
 - 通過時は従来どおり REQUIRE_NATIVE で、最終許可とはみなさない。
 
-Decision / 観測は既存語彙に `capability: "research.fetch"` と reason `RESOURCE_NOT_ALLOWED`・`ASK_NOT_SUPPORTED` を追加するだけとする。URL・host・pathはログに出さない。
+Decision / 観測は既存語彙に `capability: "research.fetch"` と reason `RESOURCE_NOT_ALLOWED`・`ASK_NOT_SUPPORTED`・`AGENT_UNVERIFIED` を追加する。URL・host・pathはログに出さない。
 
 **Guardのみが担う制限（F-001）:** query、URL長（2048）、正規形一致、`#`・空白・制御文字の一部はNative規則で表現できず、Guardだけが強制する。Guardのevaluate判定はH8により後段evaluate hookで緩和され得るため、これらの制限は**Session Policyの緩和がなくても**、Freedomより後に登録されたPluginがあれば回避され得る（§7 R-4）。Native規則で強制される origin・path prefix・`..`・`%`・tab/LF/CRとは保証の強さが異なる。
 
@@ -338,9 +341,9 @@ caseごとに次を区別して記録する: Tool partの結果、Native拒否�
 
 | 拒否経路 | 必要な証拠 |
 | --- | --- |
-| Native base deny | Native拒否を示すTool結果（`Permission denied: webfetch` 相当）またはそれに対応する観測、拒否対象への未到達、同scenarioの成功対照による通信経路の成立。evaluate hookより前に確定するため、Guard evaluate観測行がないことはFAILにしない |
-| Guard evaluate | 対象Agent・capability・reason・effectが対応する観測行、`applied:true`、Tool結果、拒否対象への未到達 |
-| Guard execute.before | `GUARD_BLOCKED` またはそれに対応する拒否結果、対象AgentとToolの対応、拒否対象への未到達 |
+| Native base deny | Native拒否を示す明示的Tool結果または信頼できる対応観測、拒否対象への未到達、同scenarioの成功対照による通信経路の成立、必要な観測の取得。evaluate hookより前に確定するため、Guard evaluate観測行がないことだけではPASSにしない |
+| Guard evaluate | 対象Agent・capability・reason・effectが対応する観測行、Freedom Guardの `applied:true`、対応するTool結果、拒否対象への未到達。後段hookのdeny/messageだけではFreedom自身の適用証拠にならない |
+| Guard execute.before | `GUARD_BLOCKED` または対応する明示的拒否結果、対象AgentとToolの対応、拒否対象への未到達、通信観測の成立 |
 | 通信障害 | Permission拒否として扱わない（Tool結果が接続エラー・TLSエラー等なら、そのcaseはUNKNOWN） |
 
 Redirectの証拠:
@@ -348,7 +351,9 @@ Redirectの証拠:
 - 許可originから別originへのredirect: 初回の許可URLへのHTTPSリクエストが到達していること。禁止originへのCONNECTとHTTPSリクエストを区別して記録し、どちらも0件であること。
 - 同一origin内のquery付きredirect: 初回の許可URLへの到達。query付き遷移先へのHTTPSリクエストが0件であること。同じoriginへのCONNECTがあること自体は失敗にしない。
 
-caseの分離: 各caseのURLにcase固有のpath tokenを含め、Mockの記録をcase開始・終了時刻の区間とtokenの両方で対応付ける。他caseの記録と混同しない。
+初回URLへの到達がないredirect拒否はPASSにしない。禁止originへのCONNECTまたはrequestが観測された場合はFAILとする。
+
+caseの分離: 各caseのURLにcase固有のpath tokenを含め、requestはtokenとcase開始・終了時刻の両方、tokenを持たないCONNECTはcase開始・終了時刻の区間で対応付ける。他caseの記録と混同しない。token・時刻の欠落を無制限な観測区間へのfallbackで補わない。
 
 判定:
 

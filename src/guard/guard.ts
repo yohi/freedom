@@ -48,7 +48,14 @@ function subjectFor(identity: Identity, state: (id: string) => AgentState): Deci
   if (identity.kind === "UNIDENTIFIED") return { kind: "UNIDENTIFIED" };
   const spec = SPECS.get(identity.id);
   if (identity.kind === "NON_FREEDOM" || spec === undefined) return { kind: "NON_FREEDOM" };
-  return guardedRole(identity, state) === undefined ? { kind: "COLLIDED_DISPOSED" } : { kind: "MANAGED", spec };
+  let current: AgentState = "UNKNOWN";
+  try {
+    current = state(identity.id);
+  } catch {
+    // Registry failures must never grant Erica's research.fetch exception.
+  }
+  if (current === "COLLIDED_DISPOSED") return { kind: "COLLIDED_DISPOSED" };
+  return { kind: "MANAGED", spec, registryVerified: current === "VERIFIED" };
 }
 
 /** The message for a tightened effect: fixed text plus the agent id and the action name, as before. */

@@ -419,7 +419,7 @@ describe("permissions option", () => {
     expect(lines).toHaveLength(2);
     expect(lines.join("\n")).not.toMatch(/https|evil|SECRETPATH|docs\.freedom/);
     expect(lines.map((l) => (JSON.parse(l.replace("[freedom] ", "")) as { capability: string; reason: string; applied: boolean }))).toEqual([
-      expect.objectContaining({ capability: "research.fetch", reason: "RESOURCE_NOT_ALLOWED", applied: true }),
+      expect.objectContaining({ capability: "research.fetch", reason: "AGENT_UNVERIFIED", applied: true }),
       expect.objectContaining({ capability: "research.fetch", reason: "ASK_NOT_SUPPORTED", applied: true }),
     ]);
     spy.mockRestore();
