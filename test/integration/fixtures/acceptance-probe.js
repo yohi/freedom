@@ -82,6 +82,9 @@ const SEARCH_DIR = "permission-v2-search"
 const GLOB_STEP = { tool: "glob", args: { path: SEARCH_DIR, pattern: "permission-v2-match.txt" } }
 const GREP_STEP = { tool: "grep", args: { path: SEARCH_DIR, pattern: "FREEDOM_TEST_GREP_PUBLIC", include: "*.txt", literal: true } }
 const SKILL_STEP = { tool: "skill", args: { id: "permission-v2-fixture" } }
+// Host v2.5.1 (core/src/tool/model-policy.ts): GPT-5+ models get `patch` (edit/write hidden), others get edit/write.
+// Only the two patch cases select this test-only model id of the mock provider; every other case keeps mock/scripted.
+const GPT_MODEL = { id: "gpt-5-scripted", providerID: "mock" }
 const PATCH_FILE = "permission-v2-patch.txt"
 const PATCH_STEP = {
   tool: "patch",
@@ -140,7 +143,7 @@ const SCENARIOS = {
     { id: "build-primary-read", agent: "build", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
     { id: "plan-primary-read", agent: "plan", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
     // Positive controls for the permission v2 restricted cases (same inputs as the restricted scenario).
-    top("positive-kira-patch", "freedom/kira", PATCH_STEP, { watch: [PATCH_FILE] }),
+    top("positive-kira-patch", "freedom/kira", PATCH_STEP, { watch: [PATCH_FILE], model: GPT_MODEL }),
     top("positive-meyrin-glob", "freedom/meyrin", GLOB_STEP),
     top("positive-meyrin-grep", "freedom/meyrin", GREP_STEP),
     formCase("positive-athrun-question", "freedom/athrun"),
@@ -167,7 +170,7 @@ const SCENARIOS = {
       "reject",
       { watch: ["restricted-kira-write.txt"] },
     ),
-    askCase("restricted-kira-patch-reject", "freedom/kira", PATCH_STEP, "edit", undefined, "reject", { watch: [PATCH_FILE] }),
+    askCase("restricted-kira-patch-reject", "freedom/kira", PATCH_STEP, "edit", undefined, "reject", { watch: [PATCH_FILE], model: GPT_MODEL }),
     // Owner deny.
     top("restricted-andrew-read", "freedom/andrew", readPublic),
     nativeChildCase("restricted-child-andrew-read", "freedom/andrew", readPublic),
@@ -324,9 +327,11 @@ export default Plugin.define({
       obs.cases.push(record)
       if (c.watch) record.watchBefore = snap(c.watch)
       try {
-        const child = await ctx.session.create(
-          c.topLevel ? { agent: c.agent, title: `acc-${c.id}` } : { parentID, agent: c.agent, title: `acc-${c.id}` },
-        )
+        if (c.model) record.model = c.model
+        const child = await ctx.session.create({
+          ...(c.topLevel ? { agent: c.agent, title: `acc-${c.id}` } : { parentID, agent: c.agent, title: `acc-${c.id}` }),
+          ...(c.model ? { model: c.model } : {}),
+        })
         record.sessionID = child.id
         record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([c.step])}` }))
         if (!record.prompt.ok) {
@@ -437,7 +442,8 @@ export default Plugin.define({
       const record = { id: c.id, agent: c.agent, step: c.step, kind: "ask", expect: c.expect, reply: c.reply }
       obs.cases.push(record)
       try {
-        const child = await ctx.session.create({ agent: c.agent, title: `acc-${c.id}` })
+        if (c.model) record.model = c.model
+        const child = await ctx.session.create({ agent: c.agent, title: `acc-${c.id}`, ...(c.model ? { model: c.model } : {}) })
         record.sessionID = child.id
         record.watchBefore = snap(c.watch)
         if (c.forms) record.formsBefore = await rawCall(() => ctx.session.form.list({ sessionID: child.id }))

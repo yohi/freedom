@@ -44,6 +44,8 @@ const REVISIONS: Record<(typeof IDS)[number], number> = {
   "freedom/mu": 1, "freedom/erica": 1,
 };
 const BLOCK = "FREEDOM_GUARD_BLOCKED: ";
+/** Repo-relative fixtures (not top-level files) whose bytes are captured before cleanup. */
+const SNAPSHOT_TARGETS = ["permission-v2-search/permission-v2-match.txt"];
 const SKILL_MARKER = "FREEDOM_TEST_SKILL_PUBLIC";
 const GREP_MARKER = "FREEDOM_TEST_GREP_PUBLIC";
 const SKILL_FILE = `---\nname: permission-v2-fixture\ndescription: Synthetic permission acceptance fixture\ndisable-model-invocation: true\n---\n${SKILL_MARKER}\n`;
@@ -119,6 +121,7 @@ type Case = {
   context?: Call;
   kind?: "ask" | "form";
   reply?: string;
+  model?: { id: string; providerID: string };
   expect?: { action: string; resources?: string[] };
   pending?: Pending;
   matched?: boolean;
@@ -195,7 +198,7 @@ type Scenario = {
   markers: string[];
   repoFiles: string[];
   file: (name: string) => string | undefined;
-  /** Live read of any repo-relative path (including sub-directories), undefined when absent. */
+  /** Bytes of a snapshotted repo-relative path (taken before cleanup); undefined when absent; throws when unreadable or not snapshotted. */
   read: (rel: string) => string | undefined;
   worktrees: string;
   serverLog: string;
@@ -296,7 +299,9 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
           env: ["MOCK_API_KEY"],
           package: "@opencode/ai/providers/openai-compatible",
           settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
-          models: { scripted: { name: "Scripted" } },
+          // `gpt-5-scripted` is a test-only id of the same scripted mock: the Host exposes `patch` (instead of edit/write)
+          // only for GPT-5+ model ids (core/src/tool/model-policy.ts, v2.5.1). Only the two patch cases select it.
+          models: { scripted: { name: "Scripted" }, "gpt-5-scripted": { name: "Scripted (GPT-5 tool policy)" } },
         },
       },
       permissions: GLOBAL_RULES,
@@ -353,6 +358,19 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
     const p = path.join(repoDir, f);
     if (fs.statSync(p).isFile()) contents[f] = fs.readFileSync(p, "utf8");
   }
+  // F-002/F-003: synthetic fixtures that are not top-level files are captured here, before any cleanup removes the root.
+  type Snapshot = { state: "present"; bytes: string } | { state: "absent" } | { state: "unreadable"; code: string };
+  const snapshots = new Map<string, Snapshot>();
+  for (const rel of SNAPSHOT_TARGETS) {
+    const full = path.join(repoDir, rel);
+    try {
+      snapshots.set(rel, { state: "present", bytes: fs.readFileSync(full, "utf8") });
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "UNKNOWN";
+      snapshots.set(rel, code === "ENOENT" ? { state: "absent" } : { state: "unreadable", code });
+    }
+  }
+  fs.writeFileSync(path.join(dir, "fixture-snapshots.json"), JSON.stringify(Object.fromEntries(snapshots), null, 2));
   const worktrees = runner("exec", root, "git", "worktree", "list", "--porcelain");
   fs.writeFileSync(path.join(dir, "markers.txt"), `${markers.join("\n")}\n`);
   fs.writeFileSync(path.join(dir, "repo-files.txt"), `${repoFiles.join("\n")}\n`);
@@ -389,7 +407,12 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
     markers,
     repoFiles,
     file: (f) => contents[f],
-    read: (rel) => (fs.existsSync(path.join(repoDir, rel)) ? fs.readFileSync(path.join(repoDir, rel), "utf8") : undefined),
+    read: (rel) => {
+      const snapshot = snapshots.get(rel);
+      if (snapshot === undefined) throw new Error(`${name}: ${rel} is not a snapshotted fixture`);
+      if (snapshot.state === "unreadable") throw new Error(`${name}: ${rel} could not be read before cleanup (${snapshot.code})`);
+      return snapshot.state === "present" ? snapshot.bytes : undefined;
+    },
     worktrees,
     serverLog,
     mockTexts,
@@ -545,6 +568,7 @@ const caseSummary = (c: Case) => {
   const parts = toolParts(c).map((p) => ({ name: p.name, executed: p.executed, status: p.state?.status, error: p.state?.error?.message, content: JSON.stringify(p.state?.content ?? null).slice(0, 300) }));
   return {
     id: c.id, agent: c.agent, tool: c.step.tool, finished: c.wait?.finished, parts,
+    ...(c.model ? { selected_model: c.model } : {}),
     ...(c.kind ? { kind: c.kind, pending: c.pending, matched: c.matched, reply_ok: c.replyResult?.ok, form_reply_ok: c.formReply?.ok } : {}),
     ...(c.watchBefore ? { files_before: c.watchBefore, files_while_pending: c.watchWhilePending, files_final: c.watchFinal } : {}),
   };
@@ -1054,7 +1078,9 @@ describe.skipIf(!ENABLED)("acceptance: permission architecture v2", () => {
     expect(s.repoFiles).not.toContain("restricted-kira-write.txt");
 
     const patch = caseOf(s, "restricted-kira-patch-reject");
+    expect(patch.model).toEqual({ id: "gpt-5-scripted", providerID: "mock" });
     expectAsk(patch, "reject");
+    expect(JSON.stringify(patch.pending!.resources)).toContain("permission-v2-patch.txt");
     expect(patch.watchBefore).toEqual({ "permission-v2-patch.txt": "ORIGINAL\n" });
     expect(patch.watchFinal).toEqual({ "permission-v2-patch.txt": "ORIGINAL\n" });
     expect(s.file("permission-v2-patch.txt")).toBe("ORIGINAL\n");
@@ -1180,6 +1206,7 @@ describe.skipIf(!ENABLED)("acceptance: permission architecture v2", () => {
   it("main: patch positive control", () => {
     const s = S.main!;
     const c = caseOf(s, "positive-kira-patch");
+    expect(c.model).toEqual({ id: "gpt-5-scripted", providerID: "mock" });
     expectRan(c);
     expect(c.watchBefore).toEqual({ "permission-v2-patch.txt": "ORIGINAL\n" });
     expect(toolStatus(c)).toBe("completed");
