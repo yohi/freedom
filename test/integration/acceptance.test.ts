@@ -1015,8 +1015,35 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
 // Permission Architecture v2 (T2.S4). Written against the fixed SDK types and Host source; NOT yet run against the
 // Host (Host runtime acceptance is BLOCKED until the isolated cache/network conditions of the plan's P1 exist).
 // ---------------------------------------------------------------------------------------------
+/**
+ * Only an observed, successful, array-valued call may be read as a list. A failed,
+ * missing or non-array observation must never be mistaken for an empty result.
+ */
+const list = (c?: Call): unknown[] => {
+  if (!c?.ok || !Array.isArray(c.value)) throw new Error("List observation unavailable");
+  return c.value;
+};
+
+describe("acceptance helper: list observation contract (no Host required)", () => {
+  it("returns [] for an ok empty array", () => {
+    expect(list({ ok: true, value: [] })).toEqual([]);
+  });
+  it("preserves a non-empty array", () => {
+    expect(list({ ok: true, value: [{ id: 1 }, "x"] })).toEqual([{ id: 1 }, "x"]);
+  });
+  it("treats a failed call as an observation failure, not an empty list", () => {
+    expect(() => list({ ok: false, error: { message: "boom" } })).toThrow("List observation unavailable");
+  });
+  it("treats an unobserved (undefined) call as an observation failure", () => {
+    expect(() => list(undefined)).toThrow("List observation unavailable");
+  });
+  it("treats an ok non-array value as an observation failure", () => {
+    expect(() => list({ ok: true, value: { not: "array" } })).toThrow("List observation unavailable");
+    expect(() => list({ ok: true, value: null })).toThrow("List observation unavailable");
+  });
+});
+
 describe.skipIf(!ENABLED)("acceptance: permission architecture v2", () => {
-  const list = (c?: Call): unknown[] => (c?.ok && Array.isArray(c.value) ? c.value : []);
   /** Tool result text only (content and error): the model's input args are not a "result". */
   const resultOf = (c: Case, tool = c.step.tool): string => {
     const parts = toolParts(c).filter((p) => p.name === tool);
