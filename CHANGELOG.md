@@ -8,6 +8,13 @@
   read-only enforcement for Andrew and Meyrin.
 - Preserve the existing G3 FAIL and Session Preparation/handoff HOLD.
 
+## [0.4.0](https://github.com/yohi/freedom/compare/v0.3.0...v0.4.0) (2026-12-15)
+
+
+### Features
+
+* add investigator and researcher agents ([80a3e5a](https://github.com/yohi/freedom/commit/80a3e5a5525b10d112ae94e173e839e7b55ffc26))
+
 ## [0.3.0](https://github.com/yohi/freedom/compare/v0.2.0...v0.3.0) (2026-12-15)
 
 
