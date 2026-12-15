@@ -6,6 +6,14 @@ import { describe, expect, it } from "vitest";
 
 const runner = path.resolve("test/integration/harness/runner.sh");
 
+const waitForFile = async (file: string, timeoutMs: number): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
 describe("acceptance runner init", () => {
   it("returns the same normalized root path when TMPDIR ends in a slash", () => {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "freedom-runner-test-"));
@@ -56,7 +64,7 @@ exec "$FREEDOM_REAL_MKTEMP" -d "$FREEDOM_TEST_ROOT/freedom-run.XXXXXX"
     }
   });
 
-  it("passes only the run-root acceptance trace path to the isolated server", () => {
+  it("passes only the run-root acceptance trace path to the isolated server", async () => {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "freedom-runner-trace-test-"));
     let root = "";
     try {
@@ -76,14 +84,16 @@ exec "$FREEDOM_REAL_MKTEMP" -d "$FREEDOM_TEST_ROOT/freedom-run.XXXXXX"
       const fakeHost = path.join(base, "fake-host");
       fs.writeFileSync(
         fakeHost,
-        '#!/bin/sh\nprintf "%s\\n" "$FREEDOM_ACCEPTANCE_TRACE" > "$HOME/trace-env"\nexec /bin/sleep 30\n',
+        '#!/bin/sh\nsleep 1\nprintf "%s\\n" "$FREEDOM_ACCEPTANCE_TRACE" > "$HOME/trace-env"\nexec /bin/sleep 30\n',
         { mode: 0o700 },
       );
       execFileSync("/bin/sh", [runner, "start-server", root, fakeHost, "43124"], {
         env: process.env,
         stdio: "pipe",
       });
-      expect(fs.readFileSync(path.join(root, "home/trace-env"), "utf8").trim()).toBe(traceFile);
+      const traceEnvFile = path.join(root, "home/trace-env");
+      await waitForFile(traceEnvFile, 5_000);
+      expect(fs.readFileSync(traceEnvFile, "utf8").trim()).toBe(traceFile);
     } finally {
       if (root !== "" && fs.existsSync(path.join(root, ".freedom-run"))) {
         execFileSync("/bin/sh", [runner, "stop", root], { stdio: "pipe" });
