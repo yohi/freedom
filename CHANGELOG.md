@@ -8,6 +8,13 @@
   read-only enforcement for Andrew and Meyrin.
 - Preserve the existing G3 FAIL and Session Preparation/handoff HOLD.
 
+## [0.3.0](https://github.com/yohi/freedom/compare/v0.2.0...v0.3.0) (2026-12-15)
+
+
+### Features
+
+* add strategic requirements and architecture agents ([0370f1b](https://github.com/yohi/freedom/commit/0370f1b06d7804603cb6dd4c67be5436a10ff165))
+
 ## [0.2.0](https://github.com/yohi/freedom/compare/v0.1.0...v0.2.0) (2026-12-13)
 
 
