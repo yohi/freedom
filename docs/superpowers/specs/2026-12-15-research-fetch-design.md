@@ -196,8 +196,9 @@ evaluate（`action === "webfetch"`）:
 - Erica以外の管理Agentは、従来どおり invariant deny（reason INVARIANT_LIMIT）。
 - Ericaでenableなしは deny（INVARIANT_LIMIT）。
 - Ericaでenableありは、`resources` が1件以上かつ全件 `fetchURLAllowed` を満たせば limit=allow、そうでなければ deny（新reason `RESOURCE_NOT_ALLOWED`）。
-- EricaのRegistry状態が `VERIFIED` でない場合はdenyする。状態取得失敗もdenyとし、`UNKNOWN`・`MISSING`・`COLLIDED_PENDING`・`UNRESOLVED`への遷移後は許可例外を適用しない。`COLLIDED_DISPOSED` は既存のPASS_THROUGH契約を維持する。`VERIFIED` はAgentの起源認証やHost最終認可を保証しない。
-- 受領値が allow なら limit を、deny なら deny を、**ask なら許可内外を問わず deny**（新reason `ASK_NOT_SUPPORTED`）を返す（§6.6）。未知effectは既存どおり deny。いずれもNativeの受領値より緩めない。
+- 受領値が allow ならlimitを、denyならdenyを返す。**askは許可範囲内外を問わず、先に `ASK_NOT_SUPPORTED` でdeny** と判定する（§6.6）。
+- ask以外では、EricaのRegistry状態が `VERIFIED` でない場合に `AGENT_UNVERIFIED` でdenyする。状態取得失敗もdenyとし、`UNKNOWN`・`MISSING`・`COLLIDED_PENDING`・`UNRESOLVED`への遷移後は許可例外を適用しない。`COLLIDED_DISPOSED` は既存のPASS_THROUGH契約を維持する。`VERIFIED` はAgentの起源認証やHost最終認可を保証しない。
+- 未知effectは既存どおりdeny。いずれもNativeの受領値より緩めない。
 - Freedomはaskを生成しない。
 
 execute.before（`tool === "webfetch"`）:

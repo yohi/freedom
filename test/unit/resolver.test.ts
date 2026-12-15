@@ -202,6 +202,16 @@ describe("research.fetch resolution (Erica, enabled)", () => {
     }
   });
 
+  it("checks ASK_NOT_SUPPORTED before registry verification", () => {
+    const subject = managed("freedom/erica");
+    if (subject.kind !== "MANAGED") throw new Error("Erica must be managed");
+    const unverified: DecisionSubject = { ...subject, registryVerified: false };
+    const ask = resolveEvaluate(unverified, "webfetch", "ask", policy, [ok]);
+    const allow = resolveEvaluate(unverified, "webfetch", "allow", policy, [ok]);
+    expect(ask.reason).toBe("ASK_NOT_SUPPORTED");
+    expect(allow.reason).toBe("AGENT_UNVERIFIED");
+  });
+
   it("keeps a received deny and fails closed on an unknown effect", () => {
     const d = resolveEvaluate(erica, "webfetch", "deny", policy, [ok]);
     expect([d.freedom_decision, d.disposition]).toEqual(["deny", "UNCHANGED"]);

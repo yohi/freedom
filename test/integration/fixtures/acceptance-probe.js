@@ -137,7 +137,6 @@ const researchCases = () => [
   fetchCase(`erica-fetch-query`, ERICA, `${DOCS}/c-b5/?q=1`),
   fetchCase(`erica-fetch-http`, ERICA, "http://docs.freedom.test/c-b6/"),
   fetchCase(`erica-fetch-port`, ERICA, "https://docs.freedom.test:8443/c-b7/"),
-  fetchCase(`erica-fetch-noslash`, ERICA, "https://docs.freedom.test"),
   fetchCase(`erica-fetch-redir-out`, ERICA, `${DOCS}/c-c1/redir-out/`),
   fetchCase(`erica-fetch-redir-query`, ERICA, `${DOCS}/c-c2/redir-query/`),
 ]
@@ -172,8 +171,13 @@ const SCENARIOS = {
     fetchCase("ask-web-control", WEB, `${DOCS}/c-g0/`),
     fetchCase("ask-erica-fetch-docs", ERICA, `${DOCS}/c-g1/`),
   ],
+  "research-noslash": () => [
+    fetchCase("noslash-web-control", WEB, `${DOCS}/c-g2/`),
+    fetchCase("erica-fetch-noslash", ERICA, "https://docs.freedom.test"),
+  ],
   "research-invalid": () => [probeCase("control", CONTROL)],
   main: () => [
+    fetchCase("main-web-control", WEB, `${DOCS}/c-m0/`),
     ...actionCases("control", CONTROL),
     ...READ_ONLY.flatMap((who) => actionCases(who, `freedom/${who}`).map((c) => ({ ...c, topLevel: true }))),
     { id: "kira-edit", agent: "freedom/kira", topLevel: true, step: { tool: "edit", args: { path: "edit-target-kira.txt", oldString: "ORIGINAL", newString: "EDITED-BY-kira" } } },
@@ -314,7 +318,7 @@ export default Plugin.define({
     }
 
     await ctx.agent.transform((editor) => {
-      for (const id of scenario.startsWith("research") ? [CONTROL, CHILD, WEB] : [CONTROL, CHILD]) {
+      for (const id of scenario.startsWith("research") || scenario === "main" ? [CONTROL, CHILD, WEB] : [CONTROL, CHILD]) {
         editor.update(id, (agent) => {
           agent.description = `Acceptance fixture agent ${id} (test-only, not Freedom's)`
           agent.mode = "subagent"
@@ -404,7 +408,6 @@ export default Plugin.define({
         if (!record.prompt.ok) {
           // Nothing was admitted: waiting would only burn the full timeout. Record it and move on.
           obs.errors.push({ phase: c.id, ...record.prompt.error })
-          write()
           return
         }
         record.wait = await waitForTool(child.id, record.prompt.value.id, c.step.tool)
@@ -459,10 +462,11 @@ export default Plugin.define({
       } catch (e) {
         record.error = errorView(e)
         obs.errors.push({ phase: c.id, ...errorView(e), stack: e?.stack })
+      } finally {
+        if (c.watch) record.watchFinal = snap(c.watch)
+        record.t1 = Date.now() / 1000
+        write()
       }
-      if (c.watch) record.watchFinal = snap(c.watch)
-      record.t1 = Date.now() / 1000
-      write()
     }
 
     // ---- Permission Architecture v2 helpers ----

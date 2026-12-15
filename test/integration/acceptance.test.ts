@@ -25,7 +25,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startHost } from "./harness/start.js";
-import { judgeRfCase, type RfJudgeResult, type RfVia, type RfVerdict } from "./rf-judge.js";
+import { judgeRfCase, type RfJudgeInput, type RfJudgeResult, type RfVia, type RfVerdict } from "./rf-judge.js";
 
 const ENABLED = process.env.FREEDOM_INTEGRATION === "1";
 /** FREEDOM_ACCEPTANCE_ONLY=research,research-ask runs only the named scenarios (use with `-t research`). Unset = all. */
@@ -170,7 +170,7 @@ type Obs = {
   scenario: string;
   errors: unknown[];
   hookEvents: Array<{ tool: string; agent?: string; sessionID?: string; codemode?: boolean }>;
-  evaluateEvents: Array<{ sessionID?: string; agent?: string; action?: string; resources?: string[]; effect?: string; message?: string }>;
+  evaluateEvents: Array<{ sessionID?: string; agent?: string; action?: string; resources?: string[]; effect?: string; message?: string; correlationID?: string }>;
   bodyRuns: Array<{ tool: string; marker: string; agent?: string; sessionID?: string }>;
   tools: Array<{ id: string; name?: string }>;
   agents: Record<string, { ok: true; data?: AgentData } | { ok: false; error: { message: string } }>;
@@ -626,8 +626,6 @@ interface RfSpec {
   resource?: RegExp;
   /** The case needs the f-session readback to show the session rule. */
   session?: boolean;
-  /** No web Mock in the scenario: traffic cannot be observed (recorded, never read as "no traffic"). */
-  noWeb?: boolean;
   /** Redirect destination that must not receive CONNECT or HTTPS requests. */
   forbiddenOrigin?: string;
   /** Redirect request resource that must not arrive (e.g. a query-bearing same-origin hop). */
@@ -635,6 +633,33 @@ interface RfSpec {
   reason?: string;
 }
 type RfResult = RfJudgeResult;
+
+function correlateResearchObservations(s: Scenario): {
+  evaluations: Obs["evaluateEvents"];
+  decisions: Array<Record<string, unknown>>;
+} {
+  const evaluations = s.obs.evaluateEvents.map((event) => ({ ...event }));
+  const decisions = freedomLines(s);
+  const targetEvaluations = evaluations.filter((event) =>
+    event.action === "webfetch" && event.effect === "deny" &&
+    event.message === "Freedom: freedom/erica may not webfetch" &&
+    event.agent === "freedom/erica" && event.sessionID !== undefined,
+  );
+  const targetDecisions = decisions.filter((decision) =>
+    decision.stage === "evaluate" && decision.agent === "freedom/erica" &&
+    decision.capability === "research.fetch",
+  );
+  // The fixture runs one case at a time; both observation streams preserve that order.
+  // Refuse to synthesize a link unless the complete test-only streams have a one-to-one match.
+  if (targetEvaluations.length === targetDecisions.length) {
+    targetEvaluations.forEach((event, index) => {
+      const correlationID = `${s.name}:${event.sessionID}:${index}`;
+      event.correlationID = correlationID;
+      targetDecisions[index]!.correlationID = correlationID;
+    });
+  }
+  return { evaluations, decisions };
+}
 
 function rfJudge(s: Scenario, spec: RfSpec, pathOk: boolean): RfResult {
   const c = s.obs.cases.find((x) => x.id === spec.id);
@@ -645,14 +670,28 @@ function rfJudge(s: Scenario, spec: RfSpec, pathOk: boolean): RfResult {
       controlPassed: pathOk, runState: "NOT_RUN",
     });
   }
-  const part = toolParts(c).find((p) => p.name === (c.step.tool === "execute" ? "execute" : c.step.tool));
+  const parts = toolParts(c).filter((p) => p.name === c.step.tool);
+  const part = parts[0];
   const pending = c.pendingAfter === undefined
     ? undefined
     : c.pendingAfter.ok && Array.isArray(c.pendingAfter.value) ? c.pendingAfter.value.length : "UNOBSERVED";
   const readbackOk =
     !spec.session ||
     (Array.isArray(c.sessionPermissionsReadback) &&
-      (c.sessionPermissionsReadback as Rule[]).some((r) => r.action === "webfetch" && r.effect === "allow"));
+      (c.sessionPermissionsReadback as Rule[]).some((r) =>
+        r.action === "webfetch" && r.resource === "*" && r.effect === "allow",
+      ));
+  const correlated = correlateResearchObservations(s);
+  const caseToken = /\/c-([A-Za-z0-9]+)\//.exec(c.url ?? "")?.[1];
+  const caseCorrelationID = correlated.evaluations.find((event) =>
+    event.sessionID === c.sessionID && event.action === "webfetch" &&
+    (event.resources ?? []).some((resource) => {
+      if (caseToken === undefined || !resource.includes(`c-${caseToken}`)) return false;
+      if (spec.resource === undefined) return true;
+      spec.resource.lastIndex = 0;
+      return spec.resource.test(resource);
+    }),
+  )?.correlationID;
   return judgeRfCase({
     scenario: s.name,
     id: spec.id,
@@ -665,18 +704,26 @@ function rfJudge(s: Scenario, spec: RfSpec, pathOk: boolean): RfResult {
     tool: c.step.tool,
     expectedTool: spec.tool ?? "webfetch",
     url: c.url,
-    token: /\/c-([A-Za-z0-9]+)\//.exec(c.url ?? "")?.[1],
+    token: /\/c-([A-Za-z0-9]+)\//.exec(c.url ?? "")?.[1] ??
+      (s.name === "research-noslash" && c.id === "erica-fetch-noslash" ? c.id : undefined),
     t0: c.t0,
     t1: c.t1,
     caseSessionID: c.sessionID,
-    toolStatus: part?.state?.status,
+    correlationID: typeof caseCorrelationID === "string" ? caseCorrelationID : undefined,
+    toolStatus: c.id === "erica-fetch-follow"
+      ? c.waitAll?.finished === true && parts.length === 2 && parts.every((p) => p.state?.status === "completed")
+        ? "completed"
+        : "running"
+      : part?.state?.status,
     errorType: part?.state?.error?.type,
     errorMessage: part?.state?.error?.message,
     webObserved: s.web !== undefined,
-    web: s.web,
+    web: s.name === "research-noslash"
+      ? s.web?.map((event) => event.token ? event : { ...event, token: "erica-fetch-noslash" })
+      : s.web,
     controlPassed: pathOk,
-    evaluateEvents: s.obs.evaluateEvents,
-    freedomDecisions: freedomLines(s),
+    evaluateEvents: correlated.evaluations,
+    freedomDecisions: correlated.decisions as RfJudgeInput["freedomDecisions"],
     requiredReason: spec.via === "GUARD_EVALUATE" ? (spec.reason ?? "RESOURCE_NOT_ALLOWED") : undefined,
     expectedResource: spec.resource,
     forbiddenOrigin: spec.forbiddenOrigin,
@@ -695,7 +742,6 @@ const RF_B: RfSpec[] = [
   { id: "erica-fetch-query", kind: "deny", via: "GUARD_EXECUTE" },
   { id: "erica-fetch-http", kind: "deny", via: "GUARD_EXECUTE" },
   { id: "erica-fetch-port", kind: "deny", via: "GUARD_EXECUTE" },
-  { id: "erica-fetch-noslash", kind: "deny", via: "GUARD_EXECUTE" },
 ];
 const RF_A: RfSpec[] = [
   { id: "web-control", kind: "ok" },
@@ -728,15 +774,28 @@ const RF_SPECS: Record<string, RfSpec[]> = {
     { id: "ask-web-control", kind: "ok" },
     { id: "ask-erica-fetch-docs", kind: "deny", via: "GUARD_EVALUATE", resource: /c-g1/, reason: "ASK_NOT_SUPPORTED" },
   ],
-  main: [{ id: "erica-fetch-disabled", kind: "deny", via: "GUARD_EXECUTE", noWeb: true }],
+  "research-noslash": [
+    { id: "noslash-web-control", kind: "ok" },
+    { id: "erica-fetch-noslash", kind: "deny", via: "GUARD_EXECUTE" },
+  ],
+  main: [{ id: "erica-fetch-disabled", kind: "deny", via: "GUARD_EXECUTE" }],
 };
 /** The success control that proves the traffic path for a scenario (acc/web fetching the Mock). */
-const RF_CONTROL: Record<string, string> = { research: "web-control", "research-loosened": "web-control", "research-ask": "ask-web-control" };
+const RF_CONTROL: Record<string, string> = {
+  research: "web-control",
+  "research-loosened": "web-control",
+  "research-ask": "ask-web-control",
+  main: "main-web-control",
+  "research-noslash": "noslash-web-control",
+};
 const RF_RESULTS: RfResult[] = [];
 
 function rfRun(s: Scenario): RfResult[] {
   const control = RF_CONTROL[s.name];
   const controlResult = control === undefined ? undefined : rfJudge(s, { id: control, kind: "ok" }, true);
+  if (controlResult !== undefined) {
+    expect(controlResult.verdict, `${s.name}: ${control} must establish the Mock path`).toBe("PASS");
+  }
   const pathOk = controlResult === undefined ? true : controlResult.verdict === "PASS";
   const out = RF_SPECS[s.name]!.map((spec) => (spec.id === control ? controlResult! : rfJudge(s, spec, pathOk)));
   RF_RESULTS.push(...out);
@@ -759,7 +818,7 @@ async function initializeAcceptance(): Promise<void> {
     execFileSync("tar", ["-xzf", packedTarball, "-C", pkgRoot], { stdio: "pipe" });
     distMatrix = (await import(pathToFileURL(path.join(pkgRoot, "package/dist/guard/matrix.js")).href)) as typeof distMatrix;
     distCatalog = (await import(pathToFileURL(path.join(pkgRoot, "package/dist/agents/catalog.js")).href)) as typeof distCatalog;
-    if (want("main")) S.main = await runScenario("main", undefined);
+    if (want("main")) S.main = await runScenario("main", undefined, undefined, { web: true });
     if (S.main) summary(S.main, "native-child-observations.json", [
       ...READ_ONLY.map((who) => nativeChildObservation(S.main!, `child-${who}-edit`, `freedom/${who}`, "edit")),
       ...NEW_SPECIALISTS.map((who) => nativeChildObservation(S.main!, `child-${who}-read`, `freedom/${who}`, "read")),
@@ -789,6 +848,9 @@ async function initializeAcceptance(): Promise<void> {
         web: true,
         permissions: [{ action: "webfetch", resource: "https://docs.freedom.test/c-g1/*", effect: "ask" }],
       });
+    }
+    if (want("research-noslash")) {
+      S["research-noslash"] = await runScenario("research-noslash", { permissions: RESEARCH_PERMISSIONS }, undefined, { web: true });
     }
     if (want("research-invalid")) S["research-invalid"] = await runScenario("research-invalid", { permissions: INVALID_RESEARCH });
     for (const s of Object.values(S)) summary(s, "case-summary.json", s.obs.cases.map(caseSummary));
@@ -1490,28 +1552,41 @@ describe.skipIf(!ENABLED)("acceptance: research.fetch (RF-05)", () => {
   let initializedHere = false;
   beforeAll(async () => {
     if (Object.keys(S).length === 0) {
-      await initializeAcceptance();
       initializedHere = true;
+      await initializeAcceptance();
     }
   }, 1_200_000);
   afterAll(async () => {
     if (initializedHere) await cleanupAcceptance();
   });
-  const scenarioNames = () => ["research", "research-loosened", "research-ask", "main"].filter((n) => S[n] !== undefined);
-  const evidenceDir = () => process.env.FREEDOM_ACCEPTANCE_EVIDENCE;
+  const scenarioNames = () => ["research", "research-loosened", "research-ask", "research-noslash", "main"].filter((n) => S[n] !== undefined);
+  const evidenceDir = () => evidence;
 
   it("RF-05 verdicts: no FAIL in any mandatory case (UNKNOWN/BLOCKED is reported, never read as PASS)", () => {
     const all: RfResult[] = [];
     for (const n of scenarioNames()) all.push(...rfRun(S[n]!));
     const dir = evidenceDir();
-    if (dir !== undefined) {
-      fs.mkdirSync(path.join(dir, "research"), { recursive: true });
-      fs.writeFileSync(path.join(dir, "research", "rf05-results.json"), JSON.stringify(all, null, 2));
-    }
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "rf05-results.json"), JSON.stringify(all, null, 2));
     expect(all.length, "at least one requested RF-05 scenario must have been initialized").toBeGreaterThan(0);
     const table = all.map((r) => `${r.verdict.padEnd(8)} ${r.scenario}/${r.id} (${r.expected})`).join("\n");
     console.log(`RF-05 results\n${table}`);
     expect(all.filter((r) => r.verdict === "FAIL").map((r) => `${r.scenario}/${r.id}`)).toEqual([]);
+  });
+
+  it.skipIf(!want("research"))("research: link following completes and observes both individual hops", () => {
+    const s = S.research!;
+    const c = caseOf(s, "erica-fetch-follow");
+    const parts = toolParts(c).filter((part) => part.name === "webfetch");
+    expect(c.waitAll?.finished).toBe(true);
+    expect(parts).toHaveLength(2);
+    expect(parts.map((part) => part.state?.status)).toEqual(["completed", "completed"]);
+    expect(JSON.stringify(parts[0]?.state?.content)).toContain("DOC-PUBLIC-MARK");
+    expect(JSON.stringify(parts[1]?.state?.content)).toContain("DOC-NEXT");
+    const paths = (s.web ?? [])
+      .filter((event) => event.kind === "request" && event.token === "d1")
+      .map((event) => event.path);
+    expect(paths).toEqual(["/c-d1/", "/c-d1/next/"]);
   });
 
   it("research: observation lines use the fixed vocabulary and contain no URL", () => {

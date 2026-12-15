@@ -35,6 +35,7 @@ export function isFetchPrefix(value: unknown): value is string {
 /** Guard-side check (spec 6.3): canonical https URL, no credentials/port/query/fragment/percent, inside a prefix. */
 export function fetchURLAllowed(raw: unknown, allow: readonly string[]): boolean {
   if (typeof raw !== "string" || raw.length > MAX_FETCH_URL_LENGTH || !Array.isArray(allow)) return false;
+  // `\s` also rejects Unicode whitespace; the control range intentionally overlaps tab, LF and CR.
   if (/[%?#\s\u0000-\u001f\u007f]/.test(raw)) return false;
   let url: URL;
   try {

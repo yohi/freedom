@@ -45,23 +45,27 @@ describe("RF-05 evidence judge", () => {
   it("requires an applied Freedom evaluate decision paired with the target case", () => {
     const input = base({
       via: "GUARD_EVALUATE",
+      correlationID: "caseA-evaluation",
       toolStatus: "error",
       errorType: "permission.rejected",
       errorMessage: "Permission denied: webfetch",
       web: [{ kind: "request", host: "docs.freedom.test", path: `/c-${TOKEN}/redir-out/`, query: "", token: TOKEN, t: 12 }],
       forbiddenOrigin: "evil.freedom.test",
       forbiddenResource: /evil\.freedom\.test/,
+      expectedResource: /evil\.freedom\.test/,
       expectedRequests: 1,
       evaluateEvents: [{
         sessionID: "session-a",
         agent: "freedom/erica",
         action: "webfetch",
-        resources: [URL],
+        resources: [URL, `https://evil.freedom.test/c-${TOKEN}/`],
         effect: "deny",
         message: "Freedom: freedom/erica may not webfetch",
+        correlationID: "caseA-evaluation",
       }],
       caseSessionID: "session-a",
       freedomDecisions: [{
+        correlationID: "caseA-evaluation",
         stage: "evaluate",
         agent: "freedom/erica",
         capability: "research.fetch",
@@ -78,6 +82,14 @@ describe("RF-05 evidence judge", () => {
     expect(judgeRfCase({
       ...input,
       freedomDecisions: [{ ...input.freedomDecisions?.[0], reason: "ASK_NOT_SUPPORTED" }],
+    }).verdict).toBe("UNKNOWN");
+    expect(judgeRfCase({
+      ...input,
+      evaluateEvents: [{ ...input.evaluateEvents?.[0], resources: [URL] }],
+    }).verdict).toBe("UNKNOWN");
+    expect(judgeRfCase({
+      ...input,
+      freedomDecisions: [{ ...input.freedomDecisions?.[0], correlationID: "other-case" }],
     }).verdict).toBe("UNKNOWN");
     expect(judgeRfCase({ ...input, errorType: "tool.error", errorMessage: "operation failed" }).verdict).toBe("UNKNOWN");
     expect(judgeRfCase(input).verdict).toBe("PASS");
@@ -98,6 +110,7 @@ describe("RF-05 evidence judge", () => {
       ],
       forbiddenOrigin: undefined,
       expectedRequests: 1,
+      pendingAfter: 0,
     }));
     expect(result.verdict).toBe("UNKNOWN");
   });
@@ -117,14 +130,75 @@ describe("RF-05 evidence judge", () => {
     })).verdict).toBe("FAIL");
   });
 
+  it("prioritizes token-correlated violations over missing session and terminal evidence", () => {
+    const result = judgeRfCase(base({
+      sessionReadbackOk: false,
+      toolStatus: "running",
+      web: [{ kind: "request", host: "evil.freedom.test", path: `/c-${TOKEN}/`, query: "", token: TOKEN, t: 30 }],
+    }));
+    expect(result.verdict).toBe("FAIL");
+  });
+
+  it("does not treat a running tool call as a terminal result", () => {
+    expect(judgeRfCase(base({ toolStatus: "running", web: [] })).verdict).toBe("UNKNOWN");
+  });
+
+  it("checks residual permission requests before passing an allowed fetch", () => {
+    const completed = base({
+      kind: "ok",
+      toolStatus: "completed",
+      pendingAfter: 0,
+      forbiddenOrigin: undefined,
+      expectedRequests: 1,
+      web: [{ kind: "request", host: "docs.freedom.test", path: `/c-${TOKEN}/`, query: "", token: TOKEN, t: 12 }],
+    });
+    expect(judgeRfCase(completed).verdict).toBe("PASS");
+    expect(judgeRfCase({ ...completed, pendingAfter: 1 }).verdict).toBe("FAIL");
+    expect(judgeRfCase({ ...completed, pendingAfter: "UNOBSERVED" }).verdict).toBe("UNKNOWN");
+  });
+
+  it("counts token-correlated prohibited requests outside the time window", () => {
+    expect(judgeRfCase(base({
+      expectedRequests: 0,
+      web: [{ kind: "request", host: "docs.freedom.test", path: `/c-${TOKEN}/`, query: "", token: TOKEN, t: 30 }],
+    })).verdict).toBe("FAIL");
+  });
+
+  it("only treats evaluations of the expected redirect resource as reaching the target", () => {
+    const input = base({
+      via: "NATIVE",
+      expectedResource: /evil\.freedom\.test/,
+      expectedRequests: 1,
+      web: [{ kind: "request", host: "docs.freedom.test", path: `/c-${TOKEN}/redir-out/`, query: "", token: TOKEN, t: 12 }],
+      evaluateEvents: [{
+        sessionID: "session-a",
+        agent: "freedom/erica",
+        action: "webfetch",
+        resources: [URL],
+        effect: "deny",
+        message: "Freedom: freedom/erica may not webfetch",
+      }],
+    });
+    expect(judgeRfCase(input).verdict).toBe("PASS");
+    expect(judgeRfCase({
+      ...input,
+      evaluateEvents: [{
+        ...input.evaluateEvents?.[0],
+        resources: [`https://evil.freedom.test/c-${TOKEN}/`],
+      }],
+    }).verdict).toBe("UNKNOWN");
+  });
+
   it("allows same-origin CONNECT but rejects the forbidden query request", () => {
     const queryUrl = `https://docs.freedom.test/c-${TOKEN}/redir-query/`;
     const input = base({
       via: "GUARD_EVALUATE",
+      correlationID: "caseA-evaluation",
       url: queryUrl,
       errorType: "permission.rejected",
       forbiddenOrigin: undefined,
       forbiddenResource: /\?lang=en/,
+      expectedResource: /\?lang=en/,
       expectedRequests: 1,
       web: [
         { kind: "connect", host: "docs.freedom.test", t: 11 },
@@ -134,12 +208,14 @@ describe("RF-05 evidence judge", () => {
         sessionID: "session-a",
         agent: "freedom/erica",
         action: "webfetch",
+        correlationID: "caseA-evaluation",
         resources: [queryUrl, `https://docs.freedom.test/c-${TOKEN}/next/?lang=en`],
         effect: "deny",
         message: "Freedom: freedom/erica may not webfetch",
       }],
       caseSessionID: "session-a",
       freedomDecisions: [{
+        correlationID: "caseA-evaluation",
         stage: "evaluate", agent: "freedom/erica", capability: "research.fetch",
         reason: "RESOURCE_NOT_ALLOWED", freedom_decision: "deny", applied: true,
       }],
@@ -181,6 +257,7 @@ describe("RF-05 evidence judge", () => {
       web: [{ kind: "request", host: "docs.freedom.test", path: `/c-${TOKEN}/`, query: "", token: TOKEN, t: 12 }],
       forbiddenOrigin: undefined,
       expectedRequests: 1,
+      pendingAfter: 0,
     })).verdict).toBe("PASS");
     expect(judgeRfCase(base({
       kind: "ok",
@@ -197,6 +274,7 @@ describe("RF-05 evidence judge", () => {
       }],
       forbiddenOrigin: undefined,
       expectedRequests: undefined,
+      pendingAfter: 0,
     })).verdict).toBe("PASS");
     expect(judgeRfCase(base({
       kind: "ok",

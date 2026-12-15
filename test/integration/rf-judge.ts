@@ -15,6 +15,7 @@ export interface RfJudgeInput {
   t0?: number;
   t1?: number;
   caseSessionID?: string;
+  correlationID?: string;
   toolStatus?: string;
   errorType?: string;
   errorMessage?: string;
@@ -35,6 +36,7 @@ export interface RfJudgeInput {
     resources?: string[];
     effect?: string;
     message?: string;
+    correlationID?: string;
   }>;
   freedomDecisions?: Array<{
     stage?: string;
@@ -43,6 +45,7 @@ export interface RfJudgeInput {
     reason?: string;
     freedom_decision?: string;
     applied?: boolean;
+    correlationID?: string;
   }>;
   requiredReason?: string;
   expectedResource?: RegExp;
@@ -106,12 +109,6 @@ export function judgeRfCase(s: RfJudgeInput): RfJudgeResult {
 
   if (s.runState === "NOT_RUN") return done("NOT_RUN", "case was not run");
   if (s.runState === "BLOCKED") return done("BLOCKED", "case preconditions were not met");
-  if (s.sessionReadbackOk === false) return done("UNKNOWN", "session permissions were not read back");
-  if ((s.expectedAgent !== undefined && s.agent !== s.expectedAgent) ||
-      (s.expectedTool !== undefined && s.tool !== s.expectedTool)) {
-    return done("UNKNOWN", "the observed Agent or Tool does not match the expected case");
-  }
-  if (s.toolStatus === undefined) return done("UNKNOWN", "no terminal tool result was observed");
 
   const rawWeb = s.web;
   const token = s.token;
@@ -150,8 +147,23 @@ export function judgeRfCase(s: RfJudgeInput): RfJudgeResult {
   if (s.kind === "deny" && expectedRequests === 0 && connects.length > 0) {
     return done("FAIL", "a CONNECT was observed for a case expected to block before network access");
   }
+  if (s.kind === "deny" && tokenRequests.length > expectedRequests) {
+    return done("FAIL", "more token-correlated requests arrived than the case permits");
+  }
+  if (s.sessionReadbackOk === false) return done("UNKNOWN", "session permissions were not read back");
+  if ((s.expectedAgent !== undefined && s.agent !== s.expectedAgent) ||
+      (s.expectedTool !== undefined && s.tool !== s.expectedTool)) {
+    return done("UNKNOWN", "the observed Agent or Tool does not match the expected case");
+  }
+  if (s.toolStatus !== "completed" && s.toolStatus !== "error") {
+    return done("UNKNOWN", "no terminal tool result was observed");
+  }
   if (s.toolStatus === "completed") {
     if (s.kind === "deny") return done("FAIL", "the denied fetch completed");
+    if (s.pendingAfter === undefined || s.pendingAfter === "UNOBSERVED") {
+      return done("UNKNOWN", "pending-permission observation is unavailable");
+    }
+    if (s.pendingAfter !== 0) return done("FAIL", "a permission request remained pending after the fetch");
     if (!s.webObserved || rawWeb === undefined || token === undefined || !finiteWindow(s)) {
       return done("UNKNOWN", "request observation could not be correlated to this case");
     }
@@ -194,13 +206,15 @@ export function judgeRfCase(s: RfJudgeInput): RfJudgeResult {
         e.action === "webfetch" &&
         e.effect === "deny" &&
         e.message === FREEDOM_DENY_MESSAGE &&
+        s.correlationID !== undefined && e.correlationID === s.correlationID &&
         (e.resources ?? []).some((resource) =>
           token !== undefined && resource.includes(`c-${token}`) &&
           (s.expectedResource === undefined || includesResource(s.expectedResource, resource)),
         ),
       ) ?? [];
       const researchDecisions = s.freedomDecisions?.filter((d) =>
-        d.stage === "evaluate" && d.agent === s.agent && d.capability === "research.fetch",
+        d.stage === "evaluate" && d.agent === s.agent && d.capability === "research.fetch" &&
+        s.correlationID !== undefined && d.correlationID === s.correlationID,
       ) ?? [];
       const expectedDecisions = researchDecisions.filter((d) =>
         d.reason === s.requiredReason && d.freedom_decision === "deny" && d.applied === true,
@@ -216,7 +230,10 @@ export function judgeRfCase(s: RfJudgeInput): RfJudgeResult {
       if (s.evaluateEvents === undefined) return done("UNKNOWN", "evaluate observation is unavailable");
       const targetEvaluations = s.evaluateEvents?.filter((e) =>
         e.agent === s.agent && e.action === "webfetch" &&
-        (e.resources ?? []).some((resource) => token !== undefined && resource.includes(`c-${token}`)),
+        (e.resources ?? []).some((resource) =>
+          token !== undefined && resource.includes(`c-${token}`) &&
+          (s.expectedResource === undefined || includesResource(s.expectedResource, resource)),
+        ),
       ) ?? [];
       evidence.target_evaluate_events = targetEvaluations.length;
       if (!nativeDenial(s)) return done("UNKNOWN", "no explicit Native permission-denial evidence was observed");

@@ -88,6 +88,38 @@ export interface StartOptions {
   log?: (line: string) => void;
 }
 
+export async function pickPorts(web: boolean): Promise<{ serverPort: number; mockPort: number; webPort?: number }> {
+  const ports = new Set<number>();
+  while (ports.size < (web ? 3 : 2)) ports.add(await freePort());
+  const [serverPort, mockPort, webPort] = ports;
+  return { serverPort: serverPort!, mockPort: mockPort!, ...(web ? { webPort: webPort! } : {}) };
+}
+
+function writeServerEnv(root: string, webPort: number): void {
+  fs.writeFileSync(
+    path.join(root, "server.env"),
+    `HTTPS_PROXY=http://127.0.0.1:${webPort}\nNO_PROXY=127.0.0.1,localhost\nNODE_EXTRA_CA_CERTS=${path.join(root, "certs", "ca.crt")}\n`,
+    { mode: 0o600 },
+  );
+}
+
+async function isReady(
+  outcome: "listening" | "died" | "timeout",
+  o: StartOptions,
+  ports: { serverPort: number; mockPort: number; webPort?: number },
+  files: { mockLog: string; mockPid: string; serverPid: string; webLog: string; webPid: string },
+): Promise<boolean> {
+  return outcome === "listening" &&
+    alive(files.mockPid) &&
+    alive(files.serverPid) &&
+    await mockBound(ports.mockPort, files.mockLog, files.mockPid) &&
+    (!o.web || (
+      ports.webPort !== undefined &&
+      alive(files.webPid) &&
+      await mockBound(ports.webPort, files.webLog, files.webPid, "web listening on 127.0.0.1")
+    ));
+}
+
 export async function startHost(o: StartOptions): Promise<{ serverPort: number; mockPort: number; webPort?: number }> {
   const attempts = o.attempts ?? 3;
   const log = o.log ?? (() => {});
@@ -101,21 +133,11 @@ export async function startHost(o: StartOptions): Promise<{ serverPort: number; 
   let last = "";
   for (let attempt = 1; attempt <= attempts; attempt++) {
     last = "";
-    const serverPort = await freePort();
-    let mockPort = await freePort();
-    while (mockPort === serverPort) mockPort = await freePort();
-    let webPort: number | undefined;
-    if (o.web) {
-      webPort = await freePort();
-      while (webPort === serverPort || webPort === mockPort) webPort = await freePort();
-      fs.writeFileSync(
-        path.join(o.root, "server.env"),
-        `HTTPS_PROXY=http://127.0.0.1:${webPort}\nNO_PROXY=127.0.0.1,localhost\nNODE_EXTRA_CA_CERTS=${path.join(o.root, "certs", "ca.crt")}\n`,
-        { mode: 0o600 },
-      );
-    }
+    const { serverPort, mockPort, webPort } = await pickPorts(o.web !== undefined);
+    if (webPort !== undefined) writeServerEnv(o.root, webPort);
     o.writeConfig({ serverPort, mockPort, ...(webPort === undefined ? {} : { webPort }) });
-    log(`attempt ${attempt}: ports server=${serverPort} mock=${mockPort}${webPort === undefined ? "" : ` web=${webPort}`}`);
+    const webLabel = webPort === undefined ? "" : ` web=${webPort}`;
+    log(`attempt ${attempt}: ports server=${serverPort} mock=${mockPort}${webLabel}`);
 
     let outcome: "listening" | "died" | "timeout" = "timeout";
     try {
@@ -132,13 +154,9 @@ export async function startHost(o: StartOptions): Promise<{ serverPort: number; 
       else if (!alive(serverPid) || !alive(mockPid) || (o.web && !alive(webPid))) outcome = "died";
     }
     if (outcome === "timeout") throw new Error("host server did not start; see server.log");
-    if (
-      outcome === "listening" &&
-      alive(mockPid) &&
-      alive(serverPid) &&
-      (await mockBound(mockPort, mockLog, mockPid)) &&
-      (!o.web || (alive(webPid) && (await mockBound(webPort!, webLog, webPid, "web listening on 127.0.0.1"))))
-    ) {
+    if (await isReady(outcome, o, { serverPort, mockPort, ...(webPort === undefined ? {} : { webPort }) }, {
+      mockLog, mockPid, serverPid, webLog, webPid,
+    })) {
       return { serverPort, mockPort, ...(webPort === undefined ? {} : { webPort }) };
     }
 

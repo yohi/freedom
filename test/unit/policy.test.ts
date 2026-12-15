@@ -194,6 +194,8 @@ describe("research.fetch enable contract", () => {
   });
 
   it("never runs an accessor element", () => {
+    getterCalls = 0;
+    expect(parsePermissionPolicy(en(withGetter)).ok).toBe(false);
     expect(getterCalls).toBe(0);
   });
 

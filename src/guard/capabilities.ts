@@ -39,7 +39,7 @@ export const CAPABILITIES: readonly CapabilityDefinition[] = Object.freeze([
   def("shell.execute", ["shell"], ["shell"], "ask", "deny"),
   def("interaction.question", ["question"], ["question"], "allow", "allow"),
   def("skill.load", ["skill"], ["skill"], "allow", "allow"),
-  // Never allowed by a Role ceiling: only the owner `enable` contract (fetch-url.ts) can make Erica's webfetch allow.
+  // Never allowed by a Role ceiling: policy.ts parses the owner `enable` contract; resolver.ts enforces its allowlist.
   def("research.fetch", ["webfetch"], ["webfetch"], "deny", "deny"),
 ]);
 

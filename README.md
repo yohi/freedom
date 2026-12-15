@@ -91,7 +91,7 @@ described below.
 Summary of the Permission Matrix ([spec section 7][spec]). Rules are
 last-match-wins, and the baseline is `* deny`.
 
-| Action | `freedom/kira` | Andrew, Meyrin, Lacus, Cagalli, Athrun, Mu, Erica (`freedom/*` IDs) |
+| Action | `freedom/kira` | Andrew, Meyrin, Lacus, Cagalli, Athrun, Mu, Erica* (`freedom/*` IDs) |
 | --- | --- | --- |
 | `read`, `glob`, `grep` | allow | allow |
 | `read` `*.env`, `*.env.*` | ask | ask |
@@ -103,6 +103,9 @@ last-match-wins, and the baseline is `* deny`.
 | `freedom_prepare_session` | deny | deny |
 | `webfetch`, `websearch` | deny | deny |
 | MCP and other plugin tools | deny | deny |
+
+* `webfetch` is normally denied to Erica too; the exception is an Owner-enabled
+  `research.fetch` allowlist (see [Research fetch](#research-fetch-erica)).
 
 Ceilings (the guard's allowed-action set):
 

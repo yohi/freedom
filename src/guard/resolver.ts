@@ -41,6 +41,21 @@ const make = (d: Omit<Decision, "final_host_effect">): Decision => Object.freeze
 const agentOf = (s: DecisionSubject): Decision["agent"] => (s.kind === "MANAGED" ? s.spec.id : s.kind);
 const maxEffect = (a: Effect, b: Effect): Effect => (rankOf(b) > rankOf(a) ? b : a);
 
+function researchFetchEvaluate(
+  received: Effect,
+  registryVerified: boolean,
+  resources: unknown,
+  allow: readonly string[],
+): { effect: Effect; reason: Reason } {
+  if (received === "ask") return { effect: "deny", reason: "ASK_NOT_SUPPORTED" };
+  if (!registryVerified) return { effect: "deny", reason: "AGENT_UNVERIFIED" };
+  const inside = Array.isArray(resources) && resources.length > 0 &&
+    resources.every((resource: unknown) => fetchURLAllowed(resource, allow));
+  return inside
+    ? { effect: "allow", reason: "NATIVE_UNCHANGED" }
+    : { effect: "deny", reason: "RESOURCE_NOT_ALLOWED" };
+}
+
 /** Pure decision for `permission.evaluate`. Never retains a raw input value. */
 export function resolveEvaluate(subject: DecisionSubject, action: unknown, received: unknown, policy: PermissionPolicy, resources?: unknown): Decision {
   const capability = capabilityForAction(action);
@@ -69,13 +84,8 @@ export function resolveEvaluate(subject: DecisionSubject, action: unknown, recei
   const owner = ownerEffect(policy, spec, capability);
   const allow = capability === "research.fetch" ? fetchAllowFor(policy, spec) : [];
   if (allow.length > 0 && known !== "deny") {
-    // research.fetch, enabled (spec 6.3): allow only for allowed URLs; a received ask is never kept or created.
-    const extra = { invariant, owner };
-    if (known === "ask") return settle("deny", "ASK_NOT_SUPPORTED", extra);
-    if (subject.registryVerified !== true) return settle("deny", "AGENT_UNVERIFIED", extra);
-    const list: unknown = resources;
-    const inside = Array.isArray(list) && list.length > 0 && list.every((r: unknown) => fetchURLAllowed(r, allow));
-    return settle(inside ? "allow" : "deny", inside ? "NATIVE_UNCHANGED" : "RESOURCE_NOT_ALLOWED", extra);
+    const result = researchFetchEvaluate(known, subject.registryVerified === true, resources, allow);
+    return settle(result.effect, result.reason, { invariant, owner });
   }
   const limit = maxEffect(invariant, owner);
   const freedom = maxEffect(limit, known);
