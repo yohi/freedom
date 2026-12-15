@@ -273,9 +273,10 @@ describe.skipIf(!ENABLED)("integration gates (FREEDOM_INTEGRATION=1)", () => {
       expect(hasFreedomTrace(meyrin, reread!)).toBe(false);
     });
 
-    it("evidence: kira and andrew are VERIFIED (full-system fingerprint matches at runtime)", () => {
-      expect(obs.g2.statusSettled["freedom/kira"]?.state).toBe("VERIFIED");
-      expect(obs.g2.statusSettled["freedom/andrew"]?.state).toBe("VERIFIED");
+    it("evidence: every non-colliding Freedom agent is VERIFIED (full-system fingerprint matches at runtime)", () => {
+      for (const id of ["freedom/kira", "freedom/andrew", "freedom/lacus", "freedom/cagalli", "freedom/athrun"]) {
+        expect(obs.g2.statusSettled[id]?.state).toBe("VERIFIED");
+      }
     });
 
     it("evidence (R12): an absent agent is reported as `Agent not found: <id>` and read as MISSING", () => {

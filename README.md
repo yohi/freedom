@@ -9,11 +9,19 @@ Design: [docs/superpowers/specs/2026-12-11-freedom-mvp-design.md][spec].
 
 ## Purpose
 
-The Agent Library MVP registers three namespaced agents:
+The Agent Library registers six namespaced agents:
 
 - `freedom/kira`: implementer (read, edit, shell with approval).
-- `freedom/andrew`: read-only.
-- `freedom/meyrin`: read-only.
+- `freedom/andrew`: read-only independent review and evidence-based findings.
+- `freedom/meyrin`: read-only codebase exploration and source references.
+- `freedom/lacus`: read-only strategic advice; options, priorities, evidence, recommendation, and residual risks.
+- `freedom/cagalli`: read-only requirements analysis; scope, non-goals, prioritized requirements, minimal proposal, and acceptance/stop conditions.
+- `freedom/athrun`: read-only architecture; technical alternatives, recommended design, interfaces, constraints, failure behavior, and implementation considerations.
+
+The three advisory specialists return recommendations or designs as results; they
+do not modify files, run shell commands, delegate work, use external tools, or
+approve work on the Human Owner's behalf. They are optional specialists, not
+mandatory approval stages or an orchestrator.
 
 Each has role-based permissions enforced by the Permission Guard. No model is
 fixed, so the host's model selection applies. It works without Justice.
@@ -53,24 +61,24 @@ intended to be available as a GitHub Release asset.
 The non-hidden Freedom agents appear in OpenCode's primary-agent choices and
 remain eligible targets for the native `subagent` tool:
 
-- Select `freedom/kira`, `freedom/andrew`, or `freedom/meyrin` as the primary
-  agent to use it in the current session. This does not create a child session
+- Select any of the six Freedom agents as the primary agent to use it in the
+  current session (all have mode `all`). This does not create a child session
   or provide context isolation.
 - An `@` mention is not itself a spawned subagent. Delegation happens when the
   host invokes its native `subagent` tool; the host controls child sessions,
   background execution, notifications, cancellation, and model selection.
 
 The role-based Permission Guard applies in both primary and child-session use.
-Kira can edit and its shell requests require approval. Andrew and Meyrin remain
-read-only. Read-only is not an OS sandbox, and later plugin hooks or user
-resource policies retain the limitations described below.
+Kira can edit and its shell requests require approval. Andrew, Meyrin, Lacus,
+Cagalli, and Athrun are read-only. Read-only is not an OS sandbox, and later
+plugin hooks or user resource policies retain the limitations described below.
 
 ## Permissions
 
 Summary of the Permission Matrix ([spec section 7][spec]). Rules are
 last-match-wins, and the baseline is `* deny`.
 
-| Action | `freedom/kira` | `freedom/andrew`, `freedom/meyrin` |
+| Action | `freedom/kira` | Andrew, Meyrin, Lacus, Cagalli, Athrun (`freedom/*` IDs) |
 | --- | --- | --- |
 | `read`, `glob`, `grep` | allow | allow |
 | `read` `*.env`, `*.env.*` | ask | ask |
@@ -150,6 +158,9 @@ See [spec section 13][spec].
   restart. It logs one `[freedom]` error when this happens (not on a normal
   shutdown).
 - Absent-agent detection depends on the host's error text.
+- The isolated API/Mock acceptance is distinct from interactive Native TUI
+  selection and real-model usefulness. Effective permissions in the user's
+  integrated plugin configuration remain unverified (Freedom #5/#7).
 - MCP paths and real-LLM usefulness were not exercised.
 
 ## Development
@@ -161,6 +172,12 @@ bun run typecheck
 bun run build
 FREEDOM_INTEGRATION=1 bun run test:integration
 ```
+
+Use a disposable working directory or isolated worktree with dedicated
+`dist/`, `release-artifacts/`, and evidence outputs. Do not overwrite existing
+artifacts. Run the runtime suite only with safe isolation from real credentials,
+data, normal sockets, and external APIs; HOME/XDG isolation alone is not an OS
+or network sandbox.
 
 The integration suite starts the host and the mock LLM through `runner.sh`,
 which runs them under `env -i` with a per-run HOME and XDG directories. Only

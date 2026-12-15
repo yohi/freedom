@@ -14,13 +14,19 @@ const goodView = (s = spec): AgentView => ({
 
 describe("catalog", () => {
   it("catalog ids exact", () => {
-    expect(AGENT_SPECS.map((s) => s.id)).toEqual(["freedom/kira", "freedom/andrew", "freedom/meyrin"]);
+    expect(AGENT_SPECS.map((s) => s.id)).toEqual([
+      "freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun",
+    ]);
+    expect(new Set(AGENT_SPECS.map((s) => s.id)).size).toBe(6);
   });
   it("roles and revision", () => {
-    expect(AGENT_SPECS.map((s) => [s.role, s.revision])).toEqual([
-      ["implementer", 4],
-      ["read-only", 2],
-      ["read-only", 2],
+    expect(AGENT_SPECS.map((s) => [s.id, s.role, s.mode, s.revision])).toEqual([
+      ["freedom/kira", "implementer", "all", 4],
+      ["freedom/andrew", "read-only", "all", 2],
+      ["freedom/meyrin", "read-only", "all", 2],
+      ["freedom/lacus", "read-only", "all", 1],
+      ["freedom/cagalli", "read-only", "all", 1],
+      ["freedom/athrun", "read-only", "all", 1],
     ]);
   });
   it("system starts with marker", () => {
@@ -28,6 +34,28 @@ describe("catalog", () => {
       expect(s.system.split("\n")[0]).toBe(`[freedom-agent id=${s.id} rev=${s.revision}]`);
       expect(markerFor(s)).toBe(s.system.split("\n")[0]);
       expect(s.system.length).toBeLessThanOrEqual(1200);
+    }
+  });
+  it("new specialist definitions are distinct, bounded, and have no fixed model or steps", () => {
+    const specialists = [
+      ["freedom/lacus", "Strategic advisor"],
+      ["freedom/cagalli", "Requirements analyst"],
+      ["freedom/athrun", "Architect"],
+    ] as const;
+    expect(new Set(AGENT_SPECS.map((s) => s.description)).size).toBe(6);
+    for (const [id, description] of specialists) {
+      const s = AGENT_SPECS.find((item) => item.id === id)!;
+      expect(s).toBeDefined();
+      expect(s.description).toContain(description);
+      expect(s.system).toContain("use the network, delegate tasks");
+      expect(s.system).toContain("Human Owner");
+      expect(s.system).not.toMatch(/\b(?:primary|subagent)\b/i);
+      expect("steps" in s).toBe(false);
+      const v = goodView(s);
+      expect(checkIntegrity(s, { ...v, mode: "primary" })).toBe("MISMATCH");
+      expect(checkIntegrity(s, { ...v, description: "other" })).toBe("MISMATCH");
+      expect(checkIntegrity(s, { ...v, system: "other" })).toBe("MISMATCH");
+      expect(checkIntegrity(s, { ...v, permissions: [...v.permissions, { action: "edit", resource: "*", effect: "allow" }] })).toBe("MATCH");
     }
   });
   it("no spec sets a model", () => {

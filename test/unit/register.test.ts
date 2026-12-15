@@ -265,7 +265,7 @@ describe("AgentRegistry registration", () => {
     const { fake, registry } = await setup(allGood);
     expect(registry.state(kira.id)).toBe("UNKNOWN");
     await flush();
-    expect(fake.getCalls.length).toBe(3);
+    expect(fake.getCalls.length).toBe(AGENT_SPECS.length);
     expect(registry.state(kira.id)).toBe("VERIFIED");
   });
 
@@ -343,6 +343,23 @@ describe("AgentRegistry recheck", () => {
     expect(registry.state(kira.id)).toBe("VERIFIED");
   });
 
+  it.each(["freedom/lacus", "freedom/cagalli", "freedom/athrun"])("collision withdraws only %s, preserving the user definition", async (id) => {
+    const target = AGENT_SPECS.find((s) => s.id === id)!;
+    expect(target).toBeDefined();
+    const user: Info = { id, mode: "all", description: "user definition", system: "User system", permissions: [{ action: "edit", resource: "*", effect: "allow" }] };
+    const { fake, registry } = await setup((readID, f) => {
+      if (readID !== id) return allGood(readID, f);
+      return f.registrationFor(id)?.disposed ? user : { ...user, permissions: [...rulesFor(target.role), ...user.permissions] };
+    });
+    await registry.recheck();
+    expect(registry.state(id)).toBe("COLLIDED_DISPOSED");
+    await registry.recheck();
+    for (const s of AGENT_SPECS) {
+      expect(fake.registrationFor(s.id)!.disposeCalls).toBe(s.id === id ? 1 : 0);
+      expect(registry.state(s.id)).toBe(s.id === id ? "COLLIDED_DISPOSED" : "VERIFIED");
+    }
+  });
+
   it("disposed then absent → MISSING", async () => {
     const { registry } = await setup(collision(() => "absent"));
     await registry.recheck();
@@ -408,7 +425,7 @@ describe("AgentRegistry recheck", () => {
     await flush();
     expect(fake.getCalls.filter((id) => id === meyrin.id).length).toBe(reads);
     expect(registry.state(meyrin.id)).toBe("COLLIDED_DISPOSED");
-    expect(fake.regs.length).toBe(3); // never re-registered
+    expect(fake.regs.length).toBe(AGENT_SPECS.length); // never re-registered
   });
 });
 
@@ -427,14 +444,14 @@ describe("AgentRegistry serialization", () => {
     const b = registry.recheck();
     const c = registry.recheck(); // coalesces with b (dirty flag): still exactly one more recheck
     expect(c).toBe(b);
-    for (let i = 0; i < 20 && gates.length < 6; i++) {
+    for (let i = 0; i < 20 && gates.length < 1 + AGENT_SPECS.length; i++) {
       await flush(2);
       gates.forEach((g) => g.resolve());
     }
     await Promise.all([a, b, c]);
     expect(fake.maxInFlight).toBe(1);
-    // never interleaved; the first run went stale mid-read and returned early (1 read), then one full follow-up (3)
-    expect(fake.getCalls.length).toBe(4);
+    // never interleaved; the first run went stale mid-read and returned early (1 read), then one full follow-up (catalog size)
+    expect(fake.getCalls.length).toBe(1 + AGENT_SPECS.length);
   });
 
   it("agent.updated during a recheck causes exactly one more recheck", async () => {
@@ -454,8 +471,8 @@ describe("AgentRegistry serialization", () => {
     first.resolve();
     await p;
     await flush();
-    // stale first run returns early after its in-flight read (1), then exactly one more full recheck (3)
-    expect(fake.getCalls.length).toBe(4);
+    // stale first run returns early after its in-flight read (1), then exactly one more full recheck (catalog size)
+    expect(fake.getCalls.length).toBe(1 + AGENT_SPECS.length);
     expect(registry.state(kira.id)).toBe("VERIFIED");
   });
 
@@ -560,7 +577,7 @@ describe("AgentRegistry stream loss (R11)", () => {
     const ctx = fake.ctx();
     const registry = new AgentRegistry(createNativePort(ctx));
     await expect(registry.register()).resolves.toEqual({ ok: true });
-    expect(fake.regs.length).toBe(3);
+    expect(fake.regs.length).toBe(AGENT_SPECS.length);
     expect(registry.degraded).toBe(true);
     await registry.recheck();
     expect(await registry.status(kira.id)).toEqual({ state: "UNKNOWN" });

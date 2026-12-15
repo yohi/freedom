@@ -11,7 +11,7 @@ import fs from "node:fs"
 import { AgentRegistry } from "./freedom/agents/register.js"
 import { G3_CONFIRMED, createNativePort } from "./freedom/native.js"
 
-const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin"]
+const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun"]
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const errorView = (e) => ({
