@@ -58,11 +58,13 @@ intended to be available as a GitHub Release asset.
 
 - Supported host: OpenCode v2.5.1 only. v2.3.2 and v2.4.2 are unsupported.
   Only Linux x64 was tested.
-- Options: only `allowedDirectories` exists. It is validated, but has no
-  effect while Session Preparation is on hold.
+- Options: `allowedDirectories` (validated, but no effect while Session
+  Preparation is on hold) and `permissions` (restrict-only, see
+  [Owner permission policy](#owner-permission-policy)).
 - Unknown option keys: Freedom logs an error and registers nothing.
 - No option widens permissions, disables the guard, or enables Session
-  Preparation.
+  Preparation. An invalid `permissions` value is rejected as a whole: nothing
+  is registered and there is no silent fallback to the defaults.
 
 ## Usage
 
@@ -108,6 +110,62 @@ Ceilings (the guard's allowed-action set):
 kira's `shell` is `ask`. There is no automatic shell allow. The guard caps it
 at `ask`, so even a global `shell *` allow still yields an approval request
 (observed in acceptance).
+
+### Owner permission policy
+
+The optional `permissions` option can only make an agent stricter than its
+default. It is read once at startup (no hot reload) and the same immutable
+snapshot is used for the native rules and the guard.
+
+```jsonc
+{
+  "package": "@yohi/freedom@<version>",
+  "options": {
+    "permissions": {
+      "agents": {
+        "freedom/kira": { "capabilities": { "filesystem.edit": "ask" } },
+        "freedom/andrew": { "capabilities": { "skill.load": "deny" } }
+      },
+      "observe": false
+    }
+  }
+}
+```
+
+| Capability | Native action | Tools | Kira ceiling | Other 7 agents |
+| --- | --- | --- | --- | --- |
+| `filesystem.read` | `read` | `read` | allow | allow |
+| `filesystem.search` | `glob`, `grep` | `glob`, `grep` | allow | allow |
+| `filesystem.edit` | `edit` | `edit`, `write`, `patch` | allow | deny |
+| `shell.execute` | `shell` | `shell` | ask | deny |
+| `interaction.question` | `question` | `question` | allow | allow |
+| `skill.load` | `skill` | `skill` | allow | allow |
+
+- Only these six capabilities and the eight `freedom/*` agents are accepted.
+  Values are `allow`, `ask` or `deny`, and never wider than the agent's
+  ceiling (for example Kira `shell.execute: allow` is rejected). Resource
+  patterns, tool names, wildcards and unknown keys are rejected.
+- A restriction is appended to the native rules after the unchanged default
+  rules, and the guard applies the same restriction to the `evaluate` hook and
+  to direct tool calls (`deny` blocks every mapped tool).
+- `observe: true` logs one fixed-vocabulary JSON line per tighten or block
+  (at most 100 per start, then one notice). It never contains paths, inputs,
+  IDs or secrets. An observation is what Freedom decided, not the host's final
+  effect (`final_host_effect` is always `UNKNOWN`).
+
+Limits (not guaranteed by this option):
+
+- The final effect is decided by the host. A later plugin hook can change an
+  effect after Freedom, and Freedom cannot prove that the setting came from the
+  owner. Resource-level protection, `.env` rules and Read-only agents are not a
+  sandbox.
+- `ask` is a native approval request in an interactive session. A
+  non-interactive (unattended) host run can re-evaluate an `ask` according to
+  the host's own unattended rules, so Freedom's `ask` does not guarantee a human
+  approval every time. Use cases that require human approval in unattended runs
+  are not covered.
+- Additional capabilities, final authorization, per-resource control and
+  persistent audit are follow-up work (issues #14 to #16, on hold).
 
 ### Permission Guard
 

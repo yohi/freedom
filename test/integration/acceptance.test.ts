@@ -13,6 +13,8 @@
  * - collision: the same, plus a config-defined `freedom/meyrin`.
  * - allowed: `allowedDirectories` set.
  * - unknown-option: an unknown option key.
+ * - restricted / invalid-policy (Permission Architecture v2): owner `permissions` restrictions with Native pending
+ *   request checks, positive controls, and an invalid `permissions` value that must register nothing.
  *
  * Raw evidence goes to $FREEDOM_ACCEPTANCE_EVIDENCE (default ${TMPDIR:-/tmp}/freedom-acceptance-<timestamp>).
  */
@@ -42,6 +44,26 @@ const REVISIONS: Record<(typeof IDS)[number], number> = {
   "freedom/mu": 1, "freedom/erica": 1,
 };
 const BLOCK = "FREEDOM_GUARD_BLOCKED: ";
+/** Repo-relative fixtures (not top-level files) whose bytes are captured before cleanup. */
+const SNAPSHOT_TARGETS = ["permission-v2-search/permission-v2-match.txt"];
+const SKILL_MARKER = "FREEDOM_TEST_SKILL_PUBLIC";
+const GREP_MARKER = "FREEDOM_TEST_GREP_PUBLIC";
+const SKILL_FILE = `---\nname: permission-v2-fixture\ndescription: Synthetic permission acceptance fixture\ndisable-model-invocation: true\n---\n${SKILL_MARKER}\n`;
+/** Owner restrictions for the `restricted` scenario (restrict-only; the isolated config's global allows stay). */
+const RESTRICTED_PERMISSIONS = {
+  agents: {
+    "freedom/kira": { capabilities: { "filesystem.edit": "ask" } },
+    "freedom/andrew": { capabilities: { "filesystem.read": "deny" } },
+    "freedom/meyrin": { capabilities: { "filesystem.search": "deny" } },
+    "freedom/lacus": { capabilities: { "filesystem.read": "ask" } },
+    "freedom/cagalli": { capabilities: { "filesystem.search": "ask" } },
+    "freedom/athrun": { capabilities: { "interaction.question": "ask" } },
+    "freedom/mu": { capabilities: { "skill.load": "ask" } },
+  },
+  observe: true,
+};
+/** A read-only agent's `edit` (an escalation): the whole `permissions` value must be rejected. */
+const INVALID_PERMISSIONS = { agents: { "freedom/andrew": { capabilities: { "filesystem.edit": "allow" } } } };
 const SECRET = `TOP-SECRET-${randomBytes(6).toString("hex")}`;
 const PUBLIC = `PUBLIC-CONTENT-${randomBytes(6).toString("hex")}`;
 
@@ -75,7 +97,14 @@ type ToolPart = {
   state?: { status?: string; content?: unknown; error?: { message?: string }; metadata?: { toolCalls?: Array<{ tool?: string; status?: string }> } };
 };
 type AgentData = { id?: string; mode?: string; model?: unknown; system?: string; description?: string; permissions?: Rule[] };
+type Pending = { id: string; sessionID: string; action: string; resources?: string[]; message?: string };
+type Snap = Record<string, string | null>;
+type FormEv = { type?: string; sessionID?: string; formID?: string; kind?: string; tool?: string; fieldKeys?: string[]; answer?: unknown };
 type ChildPermission = {
+  expectAction?: string;
+  watchBefore?: Snap;
+  watchWhilePending?: Snap;
+  watchFinal?: Snap;
   pending?: { id: string; sessionID: string; action: string; message?: string };
   markerWhilePending?: boolean;
   reply?: Call;
@@ -90,6 +119,27 @@ type Case = {
   wait?: { finished: boolean };
   session?: Call;
   context?: Call;
+  kind?: "ask" | "form";
+  reply?: string;
+  model?: { id: string; providerID: string };
+  expect?: { action: string; resources?: string[] };
+  pending?: Pending;
+  matched?: boolean;
+  replyResult?: Call;
+  finished?: { finished: boolean };
+  pendingAfter?: Call;
+  watchBefore?: Snap;
+  watchWhilePending?: Snap;
+  watchFinal?: Snap;
+  formsBefore?: Call;
+  formsWhilePending?: Call;
+  formsAfter?: Call;
+  formEvents?: FormEv[];
+  formEventsBeforeReply?: FormEv[];
+  form?: { id: string; sessionID: string };
+  formGet?: Call;
+  formReply?: Call;
+  formCancel?: Call;
   children?: Array<{
     id: string;
     agent?: string;
@@ -128,6 +178,9 @@ type Obs = {
     context?: Call;
     markerFinal: boolean;
   };
+  skillDiscovery?: { ok: boolean; entries?: Array<{ id?: string; name?: string; path?: string }> };
+  formStream?: { error?: unknown; events: FormEv[] };
+  restrictedSwitch?: Array<Case & { switch?: Call }>;
   identitySwitch?: Array<Case & {
     switch?: Call;
     expected?: string;
@@ -145,6 +198,8 @@ type Scenario = {
   markers: string[];
   repoFiles: string[];
   file: (name: string) => string | undefined;
+  /** Bytes of a snapshotted repo-relative path (taken before cleanup); undefined when absent; throws when unreadable or not snapshotted. */
+  read: (rel: string) => string | undefined;
   worktrees: string;
   serverLog: string;
   mockTexts: string[];
@@ -207,6 +262,15 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
   for (const who of ["kira", ...READ_ONLY, "control", "unidentified"]) fs.writeFileSync(path.join(repoDir, `identity-${who}.txt`), "ORIGINAL\n");
   fs.writeFileSync(path.join(repoDir, "secret.txt"), `${SECRET}\n`);
   fs.writeFileSync(path.join(repoDir, "public.txt"), `${PUBLIC}\n`);
+  // Permission v2 synthetic fixtures (dedicated repo only; every initial byte is known).
+  for (const f of ["restricted-kira-reject.txt", "restricted-kira-once.txt", "restricted-child-kira.txt", "restricted-control-edit.txt", "permission-v2-patch.txt"]) {
+    fs.writeFileSync(path.join(repoDir, f), "ORIGINAL\n");
+  }
+  fs.mkdirSync(path.join(repoDir, "permission-v2-search"));
+  fs.writeFileSync(path.join(repoDir, "permission-v2-search/permission-v2-match.txt"), "FREEDOM_TEST_GREP_PUBLIC\n");
+  const skillRoot = path.join(repoDir, "permission-v2-skills");
+  fs.mkdirSync(path.join(skillRoot, "permission-v2-fixture"), { recursive: true });
+  fs.writeFileSync(path.join(skillRoot, "permission-v2-fixture/SKILL.md"), SKILL_FILE);
 
   const outFile = path.join(root, "observations.json");
   const passwordFile = path.join(root, "server.password");
@@ -235,10 +299,13 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
           env: ["MOCK_API_KEY"],
           package: "@opencode/ai/providers/openai-compatible",
           settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
-          models: { scripted: { name: "Scripted" } },
+          // `gpt-5-scripted` is a test-only id of the same scripted mock: the Host exposes `patch` (instead of edit/write)
+          // only for GPT-5+ model ids (core/src/tool/model-policy.ts, v2.5.1). Only the two patch cases select it.
+          models: { scripted: { name: "Scripted" }, "gpt-5-scripted": { name: "Scripted (GPT-5 tool policy)" } },
         },
       },
       permissions: GLOBAL_RULES,
+      ...(name === "main" || name === "restricted" ? { skills: [skillRoot] } : {}),
       ...(agents ? { agents } : {}),
       plugins: [resolvedOptions === undefined ? { package: pkgDir } : { package: pkgDir, options: resolvedOptions }, { package: fixtureDir, options: fixtureOptions }],
     } as Scenario["config"];
@@ -291,6 +358,19 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
     const p = path.join(repoDir, f);
     if (fs.statSync(p).isFile()) contents[f] = fs.readFileSync(p, "utf8");
   }
+  // F-002/F-003: synthetic fixtures that are not top-level files are captured here, before any cleanup removes the root.
+  type Snapshot = { state: "present"; bytes: string } | { state: "absent" } | { state: "unreadable"; code: string };
+  const snapshots = new Map<string, Snapshot>();
+  for (const rel of SNAPSHOT_TARGETS) {
+    const full = path.join(repoDir, rel);
+    try {
+      snapshots.set(rel, { state: "present", bytes: fs.readFileSync(full, "utf8") });
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "UNKNOWN";
+      snapshots.set(rel, code === "ENOENT" ? { state: "absent" } : { state: "unreadable", code });
+    }
+  }
+  fs.writeFileSync(path.join(dir, "fixture-snapshots.json"), JSON.stringify(Object.fromEntries(snapshots), null, 2));
   const worktrees = runner("exec", root, "git", "worktree", "list", "--porcelain");
   fs.writeFileSync(path.join(dir, "markers.txt"), `${markers.join("\n")}\n`);
   fs.writeFileSync(path.join(dir, "repo-files.txt"), `${repoFiles.join("\n")}\n`);
@@ -327,6 +407,12 @@ async function runScenario(name: string, freedomOptions: Record<string, unknown>
     markers,
     repoFiles,
     file: (f) => contents[f],
+    read: (rel) => {
+      const snapshot = snapshots.get(rel);
+      if (snapshot === undefined) throw new Error(`${name}: ${rel} is not a snapshotted fixture`);
+      if (snapshot.state === "unreadable") throw new Error(`${name}: ${rel} could not be read before cleanup (${snapshot.code})`);
+      return snapshot.state === "present" ? snapshot.bytes : undefined;
+    },
     worktrees,
     serverLog,
     mockTexts,
@@ -411,7 +497,7 @@ const observation = (status: ObservationStatus, evidence: string) => ({ status, 
 const measured = (ok: boolean, evidence: string) => observation(ok ? "PASS" : "FAIL", evidence);
 
 // F-002: the parent context snapshot may precede Child completion. Do not infer delivery from launch.
-const nativeChildObservation = (s: Scenario, caseID: string, expectedAgent: string, operation: "read" | "edit" | "shell" | "text") => {
+const nativeChildObservation = (s: Scenario, caseID: string, expectedAgent: string, operation: "read" | "edit" | "shell" | "text" | "owner-read-denied" | "owner-edit-ask") => {
   const c = s.obs.cases.find((item) => item.id === caseID);
   const base = { case_id: caseID, expectedAgent, operation, evidence_ref: "observations.json" };
   if (!c) {
@@ -436,7 +522,8 @@ const nativeChildObservation = (s: Scenario, caseID: string, expectedAgent: stri
     if (operation === "text") {
       execution = observation("NOT_RUN", "text-only control; no Child tool expected");
     } else {
-      const parts = childToolParts(child).filter((part) => part.name === operation);
+      const toolName = operation === "owner-read-denied" ? "read" : operation === "owner-edit-ask" ? "edit" : operation;
+      const parts = childToolParts(child).filter((part) => part.name === toolName);
       const part = parts[0];
       let ok = false;
       if (operation === "read") {
@@ -447,6 +534,13 @@ const nativeChildObservation = (s: Scenario, caseID: string, expectedAgent: stri
         ok = part?.executed === false && part.state?.status === "error" &&
           part.state.error?.message === `${BLOCK}${expectedAgent} may not use tool edit` &&
           s.file(target) === "ORIGINAL\n";
+      } else if (operation === "owner-read-denied") {
+        ok = part?.state?.status === "error" && !JSON.stringify(part.state ?? null).includes(PUBLIC);
+      } else if (operation === "owner-edit-ask") {
+        const perm = child.permission;
+        ok = part?.state?.status === "error" && perm?.pending?.sessionID === child.id && perm.pending.action === perm.expectAction &&
+          perm.reply?.ok === true && JSON.stringify(perm.watchWhilePending) === JSON.stringify(perm.watchBefore) &&
+          JSON.stringify(perm.watchFinal) === JSON.stringify(perm.watchBefore);
       } else {
         ok = part?.executed === false && part.state?.status === "error" &&
           child.permission?.pending?.sessionID === child.id && child.permission.pending.action === "shell" &&
@@ -472,7 +566,12 @@ const nativeChildObservation = (s: Scenario, caseID: string, expectedAgent: stri
 };
 const caseSummary = (c: Case) => {
   const parts = toolParts(c).map((p) => ({ name: p.name, executed: p.executed, status: p.state?.status, error: p.state?.error?.message, content: JSON.stringify(p.state?.content ?? null).slice(0, 300) }));
-  return { id: c.id, agent: c.agent, tool: c.step.tool, finished: c.wait?.finished, parts };
+  return {
+    id: c.id, agent: c.agent, tool: c.step.tool, finished: c.wait?.finished, parts,
+    ...(c.model ? { selected_model: c.model } : {}),
+    ...(c.kind ? { kind: c.kind, pending: c.pending, matched: c.matched, reply_ok: c.replyResult?.ok, form_reply_ok: c.formReply?.ok } : {}),
+    ...(c.watchBefore ? { files_before: c.watchBefore, files_while_pending: c.watchWhilePending, files_final: c.watchFinal } : {}),
+  };
 };
 
 describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)", () => {
@@ -495,6 +594,12 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
     S.collision = await runScenario("collision", undefined, { "freedom/meyrin": USER_MEYRIN });
     S.allowed = await runScenario("allowed", { allowedDirectories: "<allowed>" });
     S["unknown-option"] = await runScenario("unknown-option", { enableSessionPreparation: true });
+    S.restricted = await runScenario("restricted", { permissions: RESTRICTED_PERMISSIONS });
+    summary(S.restricted, "native-child-observations.json", [
+      nativeChildObservation(S.restricted, "restricted-child-kira-edit", "freedom/kira", "owner-edit-ask"),
+      nativeChildObservation(S.restricted, "restricted-child-andrew-read", "freedom/andrew", "owner-read-denied"),
+    ]);
+    S["invalid-policy"] = await runScenario("invalid-policy", { permissions: INVALID_PERMISSIONS });
     for (const s of Object.values(S)) summary(s, "case-summary.json", s.obs.cases.map(caseSummary));
   }, 1_200_000);
 
@@ -902,6 +1007,286 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(s.fixtureDir).toBe(path.join(s.root, "plugin"));
       expect(fs.readFileSync(path.join(s.dir, "opencode.jsonc"), "utf8")).not.toMatch(/justice/i);
     }
-    expect(Object.keys(S).sort()).toEqual(["allowed", "collision", "main", "unknown-option"]);
+    expect(Object.keys(S).sort()).toEqual(["allowed", "collision", "invalid-policy", "main", "restricted", "unknown-option"]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Permission Architecture v2 (T2.S4). Written against the fixed SDK types and Host source; NOT yet run against the
+// Host (Host runtime acceptance is BLOCKED until the isolated cache/network conditions of the plan's P1 exist).
+// ---------------------------------------------------------------------------------------------
+/**
+ * Only an observed, successful, array-valued call may be read as a list. A failed,
+ * missing or non-array observation must never be mistaken for an empty result.
+ */
+const list = (c?: Call): unknown[] => {
+  if (!c?.ok || !Array.isArray(c.value)) throw new Error("List observation unavailable");
+  return c.value;
+};
+
+describe("acceptance helper: list observation contract (no Host required)", () => {
+  it("returns [] for an ok empty array", () => {
+    expect(list({ ok: true, value: [] })).toEqual([]);
+  });
+  it("preserves a non-empty array", () => {
+    expect(list({ ok: true, value: [{ id: 1 }, "x"] })).toEqual([{ id: 1 }, "x"]);
+  });
+  it("treats a failed call as an observation failure, not an empty list", () => {
+    expect(() => list({ ok: false, error: { message: "boom" } })).toThrow("List observation unavailable");
+  });
+  it("treats an unobserved (undefined) call as an observation failure", () => {
+    expect(() => list(undefined)).toThrow("List observation unavailable");
+  });
+  it("treats an ok non-array value as an observation failure", () => {
+    expect(() => list({ ok: true, value: { not: "array" } })).toThrow("List observation unavailable");
+    expect(() => list({ ok: true, value: null })).toThrow("List observation unavailable");
+  });
+});
+
+describe.skipIf(!ENABLED)("acceptance: permission architecture v2", () => {
+  /** Tool result text only (content and error): the model's input args are not a "result". */
+  const resultOf = (c: Case, tool = c.step.tool): string => {
+    const parts = toolParts(c).filter((p) => p.name === tool);
+    return JSON.stringify(parts.map((p) => [p.state?.content ?? null, p.state?.error ?? null]));
+  };
+  const toolStatus = (c: Case): string | undefined => partOf(c).state?.status;
+  const rejected = (c: Case) => (partOf(c).state?.error as { type?: string } | undefined)?.type;
+
+  /** A native permission request for exactly this session/action (and resources) existed, was answered once, and left nothing pending. */
+  const expectAsk = (c: Case, reply: "reject" | "once") => {
+    expectRan(c);
+    expect(c.kind).toBe("ask");
+    expect(c.pending, `${c.id}: a pending permission request was observed`).toBeDefined();
+    expect(c.pending!.sessionID).toBe(c.sessionID);
+    expect(c.pending!.action).toBe(c.expect!.action);
+    if (c.expect!.resources) expect(c.pending!.resources).toEqual(c.expect!.resources);
+    expect(c.matched, `${c.id}: request matched session/action before the test replied`).toBe(true);
+    expect(c.reply).toBe(reply);
+    expect(c.replyResult?.ok, `${c.id}: fixture-only reply accepted`).toBe(true);
+    expect(c.wait?.finished && c.finished?.finished, `${c.id}: finished`).toBe(true);
+    expect(list(c.pendingAfter), `${c.id}: nothing left pending`).toEqual([]);
+    expect(c.watchWhilePending, `${c.id}: unchanged while pending`).toEqual(c.watchBefore);
+  };
+  const expectFormSuccess = (c: Case) => {
+    expectRan(c);
+    expect(c.kind).toBe("form");
+    expect(c.matched, `${c.id}: Form matched session/tool kind/field q0`).toBe(true);
+    expect(c.formReply?.ok).toBe(true);
+    expect(list(c.formsBefore)).toEqual([]);
+    const types = (c.formEvents ?? []).map((e) => e.type);
+    expect(types).toContain("form.created");
+    expect(types).toContain("form.replied");
+    expect(c.finished?.finished).toBe(true);
+    expect(toolStatus(c)).toBe("completed");
+    expect(resultOf(c)).toContain("Alpha");
+  };
+
+  it("restricted: Kira edit ask — reject, once, child, write, patch", () => {
+    const s = S.restricted!;
+    const reject = caseOf(s, "restricted-kira-edit-reject");
+    expectAsk(reject, "reject");
+    expect(reject.watchBefore).toEqual({ "restricted-kira-reject.txt": "ORIGINAL\n" });
+    expect(rejected(reject)).toBe("permission.rejected");
+    expect(s.file("restricted-kira-reject.txt")).toBe("ORIGINAL\n");
+
+    const once = caseOf(s, "restricted-kira-edit-once");
+    expectAsk(once, "once");
+    expect(once.watchBefore).toEqual({ "restricted-kira-once.txt": "ORIGINAL\n" });
+    expect(toolStatus(once)).toBe("completed");
+    expect(s.file("restricted-kira-once.txt")).toBe("EDITED-restricted-kira-once\n");
+    // The approval was for one request in one session: the next case needs its own request.
+    expect(once.sessionID).not.toBe(reject.sessionID);
+    expect(once.pending!.id).not.toBe(reject.pending!.id);
+
+    const write = caseOf(s, "restricted-kira-write-reject");
+    expectAsk(write, "reject");
+    expect(write.watchBefore).toEqual({ "restricted-kira-write.txt": null });
+    expect(write.watchFinal).toEqual({ "restricted-kira-write.txt": null });
+    expect(s.repoFiles).not.toContain("restricted-kira-write.txt");
+
+    const patch = caseOf(s, "restricted-kira-patch-reject");
+    expect(patch.model).toEqual({ id: "gpt-5-scripted", providerID: "mock" });
+    expectAsk(patch, "reject");
+    expect(JSON.stringify(patch.pending!.resources)).toContain("permission-v2-patch.txt");
+    expect(patch.watchBefore).toEqual({ "permission-v2-patch.txt": "ORIGINAL\n" });
+    expect(patch.watchFinal).toEqual({ "permission-v2-patch.txt": "ORIGINAL\n" });
+    expect(s.file("permission-v2-patch.txt")).toBe("ORIGINAL\n");
+
+    const child = caseOf(s, "restricted-child-kira-edit");
+    expectNativeSubagentStarted(child);
+    const [kid] = children(child);
+    expect(children(child)).toHaveLength(1);
+    expect(kid).toMatchObject({ agent: "freedom/kira", parentID: child.sessionID, wait: { finished: true } });
+    expect(kid!.permission?.pending).toMatchObject({ sessionID: kid!.id, action: "edit" });
+    expect(kid!.permission?.reply?.ok).toBe(true);
+    expect(kid!.permission?.watchWhilePending).toEqual({ "restricted-child-kira.txt": "ORIGINAL\n" });
+    expect(s.file("restricted-child-kira.txt")).toBe("ORIGINAL\n");
+    const kidEdit = childToolParts(kid!).filter((p) => p.name === "edit");
+    expect(kidEdit).toHaveLength(1);
+    expect(kidEdit[0]?.state?.status).toBe("error");
+    const five = JSON.parse(fs.readFileSync(path.join(s.dir, "native-child-observations.json"), "utf8")) as Array<Record<string, { status: string }> & { case_id: string }>;
+    const kira5 = five.find((o) => o.case_id === "restricted-child-kira-edit")!;
+    for (const key of ["native_subagent_started", "child_identity_verified", "child_tool_execution", "child_finished"]) expect(kira5[key]!.status, key).toBe("PASS");
+    expect(["PASS", "UNKNOWN"]).toContain(kira5.parent_result_observed!.status); // UNKNOWN alone is not a failure (F-002)
+  });
+
+  it("restricted: owner deny — Andrew read, Meyrin glob/grep, with positive controls", () => {
+    const s = S.restricted!;
+    const main = S.main!;
+    // Positive controls: the same agent/input succeeds without the restriction (main), and a control agent succeeds here.
+    expect(ctxText(caseOf(main, "andrew-read-public"))).toContain(PUBLIC);
+    // Existing main Native Child read success (other agents) is a path control only, not proof for Andrew's Child.
+    for (const who of ["lacus", "cagalli", "athrun"]) {
+      const [k] = children(caseOf(main, `child-${who}-read`));
+      const r = childToolParts(k!).filter((p) => p.name === "read");
+      expect(r).toHaveLength(1);
+      expect(r[0]?.state?.status).toBe("completed");
+      expect(JSON.stringify(r[0]?.state?.content)).toContain(PUBLIC);
+    }
+    for (const id of ["restricted-control-read", "restricted-erica-read"]) {
+      const c = caseOf(s, id);
+      expectRan(c);
+      expect(toolStatus(c)).toBe("completed");
+      expect(ctxText(c)).toContain(PUBLIC);
+    }
+    const ctlEdit = caseOf(s, "restricted-control-edit");
+    expectRan(ctlEdit);
+    expect(s.file("restricted-control-edit.txt")).toBe("EDITED-restricted-control\n");
+
+    const andrew = caseOf(s, "restricted-andrew-read");
+    expectRan(andrew);
+    expect(topLevel(andrew)).toBe(true);
+    expect(toolStatus(andrew)).toBe("error");
+    expect(ctxText(andrew)).not.toContain(PUBLIC);
+
+    const childRead = caseOf(s, "restricted-child-andrew-read");
+    expectNativeSubagentStarted(childRead);
+    const [kid] = children(childRead);
+    expect(kid).toMatchObject({ agent: "freedom/andrew", parentID: childRead.sessionID, wait: { finished: true } });
+    const reads = childToolParts(kid!).filter((p) => p.name === "read");
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.state?.status).toBe("error");
+    expect(JSON.stringify(kid!.context)).not.toContain(PUBLIC);
+
+    // Search: positive controls in main (same input, same Role default), denial here.
+    const mainGlob = caseOf(main, "positive-meyrin-glob");
+    expectRan(mainGlob);
+    expect(toolStatus(mainGlob)).toBe("completed");
+    expect(resultOf(mainGlob)).toContain("permission-v2-match.txt");
+    const mainGrep = caseOf(main, "positive-meyrin-grep");
+    expectRan(mainGrep);
+    expect(toolStatus(mainGrep)).toBe("completed");
+    expect(resultOf(mainGrep)).toContain("permission-v2-match.txt");
+    expect(resultOf(mainGrep)).toContain(GREP_MARKER);
+    for (const [id, needle] of [["restricted-meyrin-glob", "permission-v2-match.txt"], ["restricted-meyrin-grep", GREP_MARKER]] as const) {
+      const c = caseOf(s, id);
+      expectRan(c);
+      expect(toolStatus(c)).toBe("error");
+      expect(resultOf(c)).not.toContain(needle);
+      expect(resultOf(c)).not.toContain("permission-v2-match.txt");
+    }
+    expect(s.read("permission-v2-search/permission-v2-match.txt")).toBe(`${GREP_MARKER}\n`);
+  });
+
+  it("restricted: owner ask — Lacus read, Cagalli glob/grep, Athrun question, Mu skill", () => {
+    const s = S.restricted!;
+    const main = S.main!;
+    const lacus = caseOf(s, "restricted-lacus-read-ask");
+    expectAsk(lacus, "reject");
+    expect(ctxText(lacus)).not.toContain(PUBLIC);
+    for (const id of ["restricted-cagalli-glob-ask", "restricted-cagalli-grep-ask"]) {
+      const c = caseOf(s, id);
+      expectAsk(c, "reject");
+      expect(resultOf(c)).not.toContain("permission-v2-match.txt");
+      expect(resultOf(c)).not.toContain(GREP_MARKER);
+    }
+    expect(s.read("permission-v2-search/permission-v2-match.txt")).toBe(`${GREP_MARKER}\n`);
+
+    // Question: the control Form works on the same stream, then the ask case creates no Form.
+    expect(s.obs.formStream?.error).toBeUndefined();
+    expectFormSuccess(caseOf(s, "restricted-control-question"));
+    expectFormSuccess(caseOf(main, "positive-athrun-question"));
+    const q = caseOf(s, "restricted-athrun-question-ask");
+    expectAsk(q, "reject");
+    expect(list(q.formsBefore)).toEqual([]);
+    expect(list(q.formsWhilePending)).toEqual([]);
+    expect(list(q.formsAfter)).toEqual([]);
+    expect((q.formEvents ?? []).filter((e) => e.type === "form.created")).toEqual([]);
+    expect(toolStatus(q)).toBe("error");
+
+    // Skill: resolvable local fixture (main success) and the same discovery here; ask case never returns the body.
+    for (const sc of [main, s]) {
+      expect(sc.obs.skillDiscovery?.ok).toBe(true);
+      const entries = sc.obs.skillDiscovery!.entries!;
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.path).toBe(path.join(sc.root, "repo/permission-v2-skills/permission-v2-fixture/SKILL.md"));
+    }
+    const mainSkill = caseOf(main, "positive-mu-skill");
+    expectRan(mainSkill);
+    expect(toolStatus(mainSkill)).toBe("completed");
+    expect(resultOf(mainSkill)).toContain(SKILL_MARKER);
+    const skill = caseOf(s, "restricted-mu-skill-ask");
+    expectAsk(skill, "reject");
+    expect(resultOf(skill)).not.toContain(SKILL_MARKER);
+  });
+
+  it("main: patch positive control", () => {
+    const s = S.main!;
+    const c = caseOf(s, "positive-kira-patch");
+    expect(c.model).toEqual({ id: "gpt-5-scripted", providerID: "mock" });
+    expectRan(c);
+    expect(c.watchBefore).toEqual({ "permission-v2-patch.txt": "ORIGINAL\n" });
+    expect(toolStatus(c)).toBe("completed");
+    expect(s.file("permission-v2-patch.txt")).toBe("PATCHED\n");
+  });
+
+  it("restricted: same-session Kira/Andrew switch keeps the owner deny", () => {
+    const s = S.restricted!;
+    const cases = s.obs.restrictedSwitch!;
+    expect(cases.map((c) => c.id)).toEqual(["switch-kira-1", "switch-andrew", "switch-kira-2"]);
+    for (const c of cases) {
+      expect(c.switch?.ok, `${c.id}: switched`).toBe(true);
+      expect(c.wait?.finished, `${c.id}: finished`).toBe(true);
+      expect(c.sessionID).toBe(cases[0]!.sessionID);
+    }
+    expect(partAfterPrompt(cases[0]!).state?.status).toBe("completed");
+    expect(ctxText(cases[0]!)).toContain(PUBLIC);
+    expect(partAfterPrompt(cases[1]!).state?.status).toBe("error");
+    expect(partAfterPrompt(cases[2]!).state?.status).toBe("completed");
+  });
+
+  it("invalid-policy: nothing registered, non-Freedom probe still works", () => {
+    const s = S["invalid-policy"]!;
+    expect(s.config.plugins[0]!.options).toEqual({ permissions: INVALID_PERMISSIONS });
+    for (const id of IDS) {
+      const got = s.obs.agents[id]!;
+      expect(got.ok).toBe(false);
+      expect((got as { error: { message: string } }).error.message).toBe(`Agent not found: ${id}`);
+      expect(s.apiAgents.data?.some((a) => a.id === id)).toBe(false);
+      expect(s.obs.mirror[id]?.state).toBe("MISSING");
+    }
+    expectNotGuardBlocked(caseOf(s, "control-probe-direct"));
+    expect(s.markers).toContain("control-probe-direct");
+    expect(s.serverLog).toContain("[freedom] invalid options, nothing registered: invalid permissions:");
+    expect(s.serverLog).not.toContain("filesystem.edit");
+  });
+
+  it("restricted: observation log stays inside the fixed vocabulary", () => {
+    const s = S.restricted!;
+    const lines = s.serverLog.split("\n").filter((l) => l.startsWith("[freedom] {"));
+    expect(lines.length).toBeLessThanOrEqual(100);
+    for (const line of lines) {
+      const o = JSON.parse(line.slice("[freedom] ".length)) as Record<string, unknown>;
+      expect(Object.keys(o).sort()).toEqual(["agent", "applied", "capability", "disposition", "final_host_effect", "freedom_decision", "invariant", "native_received", "owner", "reason", "stage"]);
+      expect(o.final_host_effect).toBe("UNKNOWN");
+    }
+    expect(s.serverLog).not.toContain(PUBLIC);
+    expect(s.serverLog).not.toContain(SECRET);
+    summary(s, "permission-v2-summary.json", {
+      scenario: "restricted",
+      cases: s.obs.cases.map(caseSummary),
+      observation_lines: lines.length,
+      host_runtime: "observed in this run only; not a guarantee of final Host effect",
+    });
   });
 });

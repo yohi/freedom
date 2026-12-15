@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FREEDOM_CODES, FreedomError } from "../../src/errors.js";
+import { DEFAULT_PERMISSION_POLICY } from "../../src/guard/policy.js";
 import { parseOptions, type FsPort } from "../../src/options.js";
 
 const identityFs: FsPort = { realpath: (p) => p, isDirectory: () => true };
@@ -8,14 +9,14 @@ describe("parseOptions", () => {
   it("accepts empty object", () => {
     expect(parseOptions({}, identityFs)).toEqual({
       ok: true,
-      options: { allowedDirectories: [] },
+      options: { allowedDirectories: [], permissions: DEFAULT_PERMISSION_POLICY },
       warnings: [],
     });
   });
   it("accepts undefined", () => {
     expect(parseOptions(undefined, identityFs)).toEqual({
       ok: true,
-      options: { allowedDirectories: [] },
+      options: { allowedDirectories: [], permissions: DEFAULT_PERMISSION_POLICY },
       warnings: [],
     });
   });
@@ -44,7 +45,7 @@ describe("parseOptions", () => {
       isDirectory: () => true,
     };
     const r = parseOptions({ allowedDirectories: ["/a/link"] }, fs);
-    expect(r).toEqual({ ok: true, options: { allowedDirectories: ["/a/target"] }, warnings: [] });
+    expect(r).toEqual({ ok: true, options: { allowedDirectories: ["/a/target"], permissions: DEFAULT_PERMISSION_POLICY }, warnings: [] });
   });
 });
 
@@ -65,5 +66,44 @@ describe("FreedomError", () => {
       ].sort(),
     );
     expect(FREEDOM_CODES).toHaveLength(16);
+  });
+});
+
+describe("parseOptions permissions", () => {
+  it("defaults permissions", () => {
+    const r = parseOptions({}, identityFs);
+    expect(r.ok && r.options.permissions).toBe(DEFAULT_PERMISSION_POLICY);
+  });
+  it("parses permissions alongside allowedDirectories", () => {
+    const r = parseOptions(
+      { allowedDirectories: ["/a"], permissions: { agents: { "freedom/kira": { capabilities: { "filesystem.edit": "ask" } } }, observe: true } },
+      identityFs,
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.options.allowedDirectories).toEqual(["/a"]);
+      expect(r.options.permissions.observe).toBe(true);
+      expect(r.options.permissions.agents["freedom/kira"]).toEqual({ "filesystem.edit": "ask" });
+    }
+  });
+  it("permissions without allowedDirectories is kept", () => {
+    const r = parseOptions({ permissions: { observe: true } }, identityFs);
+    expect(r.ok && r.options.permissions.observe).toBe(true);
+  });
+  it("invalid permissions fail even with valid allowedDirectories", () => {
+    const r = parseOptions(
+      { allowedDirectories: ["/a"], permissions: { agents: { "freedom/kira": { capabilities: { "shell.execute": "allow" } } } } },
+      identityFs,
+    );
+    expect(r.ok).toBe(false);
+  });
+  it("invalid allowedDirectories still fail with valid permissions", () => {
+    expect(parseOptions({ allowedDirectories: [1], permissions: {} }, identityFs).ok).toBe(false);
+  });
+  it("does not evaluate an accessor permissions property", () => {
+    let hit = false;
+    const raw = Object.defineProperty({}, "permissions", { enumerable: true, get: () => ((hit = true), {}) });
+    expect(parseOptions(raw, identityFs).ok).toBe(false);
+    expect(hit).toBe(false);
   });
 });

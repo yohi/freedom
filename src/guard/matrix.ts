@@ -1,3 +1,5 @@
+import { ceilingActions } from "./capabilities.js";
+
 export type Role = "implementer" | "read-only";
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" };
 
@@ -38,10 +40,6 @@ const RULES: Readonly<Record<Role, readonly Readonly<Rule>[]>> = Object.freeze({
   "read-only": Object.freeze([...common, r("edit", "*", "deny"), r("shell", "*", "deny"), ...denies]),
 });
 
-const CEILINGS: Readonly<Record<Role, ReadonlySet<string>>> = Object.freeze({
-  implementer: new Set(["read", "glob", "grep", "edit", "shell", "question", "skill"]),
-  "read-only": new Set(["read", "glob", "grep", "question", "skill"]),
-});
-
 export const rulesFor = (role: Role): readonly Rule[] => RULES[role];
-export const ceilingFor = (role: Role): ReadonlySet<string> => CEILINGS[role];
+/** A fresh Set each call: callers cannot change the capability definitions through it. */
+export const ceilingFor = (role: Role): ReadonlySet<string> => new Set(ceilingActions(role));

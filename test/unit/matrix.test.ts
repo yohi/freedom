@@ -74,3 +74,41 @@ describe("ceilingFor", () => {
     expect([...ceilingFor("read-only")].sort()).toEqual(["glob", "grep", "question", "read", "skill"]);
   });
 });
+
+describe("ceilingFor independence", () => {
+  it("mutating a returned ceiling cannot change policy", () => {
+    (ceilingFor("read-only") as Set<string>).add("shell");
+    expect(ceilingFor("read-only").has("shell")).toBe(false);
+    (ceilingFor("implementer") as Set<string>).delete("edit");
+    expect(ceilingFor("implementer").has("edit")).toBe(true);
+  });
+});
+
+describe("rulesFor baseline literal", () => {
+  const base = [
+    ["*", "*", "deny"],
+    ["read", "*", "allow"],
+    ["glob", "*", "allow"],
+    ["grep", "*", "allow"],
+    ["read", "*.env", "ask"],
+    ["read", "*.env.*", "ask"],
+    ["read", "*.env.example", "allow"],
+    ["question", "*", "allow"],
+    ["skill", "*", "allow"],
+  ];
+  const tail = [
+    ["external_directory", "*", "deny"],
+    ["execute", "*", "deny"],
+    ["subagent", "*", "deny"],
+    ["freedom_prepare_session", "*", "deny"],
+    ["webfetch", "*", "deny"],
+    ["websearch", "*", "deny"],
+  ];
+  const lit = (rows: string[][]) => rows.map(([action, resource, effect]) => ({ action, resource, effect }));
+  it("implementer", () => {
+    expect(rulesFor("implementer")).toEqual(lit([...base, ["edit", "*", "allow"], ["shell", "*", "ask"], ...tail]));
+  });
+  it("read-only", () => {
+    expect(rulesFor("read-only")).toEqual(lit([...base, ["edit", "*", "deny"], ["shell", "*", "deny"], ...tail]));
+  });
+});

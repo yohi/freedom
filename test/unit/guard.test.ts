@@ -8,6 +8,8 @@ import {
   onExecuteBefore,
   type GuardDeps,
 } from "../../src/guard/guard.js";
+import { DEFAULT_PERMISSION_POLICY, parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
+import type { Decision } from "../../src/guard/resolver.js";
 import type { EvaluateEvent, ExecuteBeforeEvent, NativeRegistration, SessionAgentRead } from "../../src/native.js";
 import type { AgentState } from "../../src/prepare/machine.js";
 
@@ -440,14 +442,218 @@ describe("fail-closed on malformed input", () => {
     expect(e.effect).toBe(value);
   });
 
-  it.each(bogus)("leaves unknown effect %j unchanged when identity is unconfirmed", async (value) => {
+  it.each(bogus)("denies unknown effect %j when identity is unconfirmed", async (value) => {
     const e = evalEvent({ action: "read", effect: value });
     await onEvaluate(e, deps("VERIFIED"));
-    expect(e.effect).toBe(value); // nothing to tighten for an unconfirmed identity; never loosened
+    expect(e.effect).toBe("deny"); // permission v2: an unconfirmed identity with an unreadable effect fails closed
   });
 
   it.each([null, undefined, 42, "x", []] as unknown[])("onExecuteBefore rejects malformed event %j with GUARD_BLOCKED", async (bad) => {
     const err = await expectBlocked(onExecuteBefore(bad as ExecuteBeforeEvent, deps("VERIFIED")));
     expect(err.code).toBe("GUARD_BLOCKED");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Permission architecture v2: owner restrictions, unknown effects, observation
+// ---------------------------------------------------------------------------------------------
+
+const policyOf = (agents: Record<string, Record<string, string>>, observe = false): PermissionPolicy => {
+  const r = parsePermissionPolicy({
+    agents: Object.fromEntries(Object.entries(agents).map(([id, capabilities]) => [id, { capabilities }])),
+    observe,
+  });
+  if (!r.ok) throw new Error(r.error);
+  return r.policy;
+};
+const withPolicy = (policy: PermissionPolicy, observe?: GuardDeps["observe"], state: AgentState = "VERIFIED"): GuardDeps => ({
+  ...deps(state),
+  policy,
+  observe,
+});
+
+describe("owner restrictions", () => {
+  it("owner restricts native evaluate and direct tool", async () => {
+    const policy = policyOf({
+      "freedom/kira": { "filesystem.edit": "ask" },
+      "freedom/andrew": { "skill.load": "deny" },
+      "freedom/meyrin": { "filesystem.search": "deny" },
+    });
+    const d = withPolicy(policy);
+    const kiraEdit = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+    await onEvaluate(kiraEdit, d);
+    expect(kiraEdit.effect).toBe("ask");
+    for (const e of ["ask", "deny"] as const) {
+      const ev = evalEvent({ agent: "freedom/kira", action: "edit", effect: e });
+      await onEvaluate(ev, d);
+      expect(ev.effect).toBe(e);
+    }
+    const shell = evalEvent({ agent: "freedom/kira", action: "shell", effect: "allow" });
+    await onEvaluate(shell, d);
+    expect([shell.effect, shell.message]).toEqual(["ask", "Freedom: freedom/kira requires approval for shell"]);
+
+    const skill = evalEvent({ agent: "freedom/andrew", action: "skill", effect: "allow" });
+    await onEvaluate(skill, d);
+    expect(skill.effect).toBe("deny");
+    await expectBlocked(onExecuteBefore(execEvent("skill", "freedom/andrew"), d));
+    await expect(onExecuteBefore(execEvent("read", "freedom/andrew"), d)).resolves.toBeUndefined();
+
+    for (const action of ["glob", "grep"]) {
+      const ev = evalEvent({ agent: "freedom/meyrin", action, effect: "allow" });
+      await onEvaluate(ev, d);
+      expect(ev.effect).toBe("deny");
+      await expectBlocked(onExecuteBefore(execEvent(action, "freedom/meyrin"), d));
+    }
+    await expect(onExecuteBefore(execEvent("edit", "freedom/kira"), d)).resolves.toBeUndefined();
+    await expect(onExecuteBefore(execEvent("shell", "freedom/kira"), d)).resolves.toBeUndefined();
+
+    const denied = withPolicy(policyOf({ "freedom/kira": { "filesystem.edit": "deny" } }));
+    for (const tool of ["edit", "write", "patch"]) await expectBlocked(onExecuteBefore(execEvent(tool, "freedom/kira"), denied));
+  });
+
+  it("resolved session identity uses same policy", async () => {
+    const policy = policyOf({ "freedom/kira": { "filesystem.edit": "ask" } });
+    const ev = evalEvent({ action: "edit", effect: "allow" });
+    await onEvaluate(ev, { ...withPolicy(policy), sessionAgent: async () => sessionWith("freedom/kira") });
+    expect(ev.effect).toBe("ask");
+  });
+
+  it("owner policy not applied to disposed collisions and non-Freedom", async () => {
+    const policy = policyOf({ "freedom/kira": { "filesystem.edit": "deny" } });
+    const collided = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+    await onEvaluate(collided, withPolicy(policy, undefined, "COLLIDED_DISPOSED"));
+    expect(collided.effect).toBe("allow");
+    await expect(onExecuteBefore(execEvent("edit", "freedom/kira"), withPolicy(policy, undefined, "COLLIDED_DISPOSED"))).resolves.toBeUndefined();
+    const other = evalEvent({ agent: "other", action: "edit", effect: "allow" });
+    await onEvaluate(other, withPolicy(policy));
+    expect(other.effect).toBe("allow");
+  });
+
+  it("all guarded registry states retain restriction", async () => {
+    const policy = policyOf({ "freedom/kira": { "filesystem.edit": "ask" } });
+    for (const state of STATES.filter((x) => x !== "COLLIDED_DISPOSED")) {
+      const ev = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+      await onEvaluate(ev, withPolicy(policy, undefined, state));
+      expect(ev.effect).toBe("ask");
+    }
+  });
+
+  it("a throwing state lookup keeps the restriction (fail-closed)", async () => {
+    const policy = policyOf({ "freedom/kira": { "filesystem.edit": "ask" } });
+    const ev = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+    await onEvaluate(ev, {
+      ...withPolicy(policy),
+      state: () => {
+        throw new Error("x");
+      },
+    });
+    expect(ev.effect).toBe("ask");
+  });
+});
+
+describe("observation", () => {
+  const record = () => {
+    const seen: [Decision, boolean][] = [];
+    return { seen, observe: (d: Decision, applied: boolean) => void seen.push([d, applied]) };
+  };
+  const policy = policyOf({ "freedom/kira": { "filesystem.edit": "ask" } }, true);
+
+  it("observation safe and cannot change effect", async () => {
+    const { seen, observe } = record();
+    const ev = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow", resources: ["/secret/path"], metadata: { token: "s3cret" } });
+    await onEvaluate(ev, withPolicy(policy, observe));
+    expect(ev.effect).toBe("ask");
+    expect(seen).toHaveLength(1);
+    const [decision, applied] = seen[0]!;
+    expect(applied).toBe(true);
+    expect([decision.reason, decision.disposition, decision.freedom_decision, decision.final_host_effect]).toEqual([
+      "OWNER_RESTRICTION",
+      "TIGHTEN",
+      "ask",
+      "UNKNOWN",
+    ]);
+    expect(JSON.stringify(decision)).not.toMatch(/secret|s3cret|ses_1/);
+
+    seen.length = 0;
+    await onEvaluate(evalEvent({ agent: "freedom/kira", action: "read", effect: "allow" }), withPolicy(policy, observe));
+    await onEvaluate(evalEvent({ agent: "other", action: "edit", effect: "allow" }), withPolicy(policy, observe));
+    expect(seen).toHaveLength(0);
+
+    const thrower = withPolicy(policy, () => {
+      throw new Error("observer");
+    });
+    const ev2 = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+    await onEvaluate(ev2, thrower);
+    expect(ev2.effect).toBe("ask");
+    await expectBlocked(onExecuteBefore(execEvent("execute", "freedom/kira"), thrower));
+  });
+
+  it("frozen event reports applied=false", async () => {
+    const { seen, observe } = record();
+    const ev = Object.freeze(evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" }));
+    await expect(onEvaluate(ev, withPolicy(policy, observe))).resolves.toBeUndefined();
+    expect(ev.effect).toBe("allow");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]![1]).toBe(false);
+  });
+
+  it("execute.before block is observed once with applied=true", async () => {
+    const { seen, observe } = record();
+    const err = await expectBlocked(onExecuteBefore(execEvent("webfetch", "freedom/kira"), withPolicy(policy, observe)));
+    expect(err.message).toBe("FREEDOM_GUARD_BLOCKED: freedom/kira may not use tool webfetch");
+    expect(seen).toHaveLength(1);
+    expect([seen[0]![0].stage, seen[0]![0].disposition, seen[0]![1]]).toEqual(["execute.before", "BLOCK", true]);
+    seen.length = 0;
+    await onExecuteBefore(execEvent("read", "freedom/kira"), withPolicy(policy, observe));
+    expect(seen).toHaveLength(0);
+  });
+
+  it("effect applied when message setter throws", async () => {
+    const { seen, observe } = record();
+    const ev = evalEvent({ agent: "freedom/kira", action: "shell", effect: "allow" });
+    Object.defineProperty(ev, "message", {
+      configurable: true,
+      get: () => undefined,
+      set: () => {
+        throw new Error("no message");
+      },
+    });
+    await expect(onEvaluate(ev, withPolicy(DEFAULT_PERMISSION_POLICY, observe))).resolves.toBeUndefined();
+    expect(ev.effect).toBe("ask");
+    expect(seen).toHaveLength(1);
+    expect([seen[0]![0].freedom_decision, seen[0]![0].final_host_effect, seen[0]![1]]).toEqual(["ask", "UNKNOWN", true]);
+
+    const throwing = withPolicy(DEFAULT_PERMISSION_POLICY, () => {
+      throw new Error("observer");
+    });
+    const ev2 = evalEvent({ agent: "freedom/kira", action: "shell", effect: "allow" });
+    Object.defineProperty(ev2, "message", {
+      configurable: true,
+      get: () => undefined,
+      set: () => {
+        throw new Error("x");
+      },
+    });
+    await onEvaluate(ev2, throwing);
+    expect(ev2.effect).toBe("ask");
+  });
+
+  it("installGuard wires the same policy and observer", async () => {
+    const { seen, observe } = record();
+    let evaluate: ((e: EvaluateEvent) => Promise<void>) | undefined;
+    const port = {
+      permissionHook: async (cb: (e: EvaluateEvent) => Promise<void>): Promise<NativeRegistration> => {
+        evaluate = cb;
+        return { dispose: async () => {} };
+      },
+      toolHook: async (): Promise<NativeRegistration> => ({ dispose: async () => {} }),
+      sessionAgent: async (): Promise<SessionAgentRead> => ({ ok: false, reason: "none" }),
+    };
+    const installed = await installGuard(port, { state: () => "VERIFIED" }, policy, observe);
+    expect(installed.ok).toBe(true);
+    const ev = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+    await evaluate!(ev);
+    expect(ev.effect).toBe("ask");
+    expect(seen).toHaveLength(1);
   });
 });

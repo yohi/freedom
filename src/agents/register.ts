@@ -1,4 +1,4 @@
-import { rulesFor } from "../guard/matrix.js";
+import { DEFAULT_PERMISSION_POLICY, rulesForAgent, type PermissionPolicy } from "../guard/policy.js";
 import type { AgentEditor, NativePort, NativeRegistration } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
 import { AGENT_SPECS, type AgentSpec } from "./catalog.js";
@@ -88,6 +88,7 @@ export class AgentRegistry {
   constructor(
     private readonly port: Pick<NativePort, "agentGet" | "agentTransform" | "agentUpdates">,
     private readonly onStreamLost?: () => void,
+    private readonly policy: PermissionPolicy = DEFAULT_PERMISSION_POLICY,
   ) {
     for (const spec of AGENT_SPECS) {
       this.entries.set(spec.id, {
@@ -113,7 +114,7 @@ export class AgentRegistry {
     for (const entry of this.entries.values()) {
       if (this.disposed) return { ok: false, failed: entry.spec.id, registered };
       try {
-        entry.registration = await this.port.agentTransform((editor) => applySpec(editor, entry.spec));
+        entry.registration = await this.port.agentTransform((editor) => applySpec(editor, entry.spec, this.policy));
       } catch {
         entry.registration = undefined;
         return { ok: false, failed: entry.spec.id, registered };
@@ -303,14 +304,14 @@ function attempt(dispose: () => Promise<void>): Promise<boolean> {
 }
 
 /** One spec per transform. Never overwrites an id that already exists in the editor. No model is set. */
-function applySpec(editor: AgentEditor, spec: AgentSpec): void {
+function applySpec(editor: AgentEditor, spec: AgentSpec, policy: PermissionPolicy): void {
   try {
     if (editor.get(spec.id) !== undefined) return;
     editor.update(spec.id, (agent) => {
       agent.description = spec.description;
       agent.mode = spec.mode;
       agent.system = spec.system;
-      agent.permissions = rulesFor(spec.role).map((r) => ({ action: r.action, resource: r.resource, effect: r.effect }));
+      agent.permissions = rulesForAgent(spec, policy).map((r) => ({ action: r.action, resource: r.resource, effect: r.effect }));
       if (spec.steps !== undefined) agent.steps = spec.steps;
     });
   } catch {

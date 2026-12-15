@@ -1,8 +1,10 @@
-import { AGENT_SPECS } from "../agents/catalog.js";
+import { AGENT_SPECS, type AgentSpec } from "../agents/catalog.js";
 import { FreedomError } from "../errors.js";
 import type { EvaluateEvent, ExecuteBeforeEvent, NativePort, NativeRegistration } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
-import { ceilingFor, type Role } from "./matrix.js";
+import type { Role } from "./matrix.js";
+import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from "./policy.js";
+import { resolveEvaluate, resolveTool, type Decision, type DecisionSubject } from "./resolver.js";
 
 /** Spec 7 identity classes. `FREEDOM` = the ID is in the catalog. */
 export type Identity = { kind: "FREEDOM"; id: string } | { kind: "NON_FREEDOM"; id: string } | { kind: "UNIDENTIFIED" };
@@ -11,48 +13,17 @@ export interface GuardDeps {
   /** The registry's per-agent state (spec 6.4). */
   state(id: string): AgentState;
   sessionAgent: NativePort["sessionAgent"];
+  /** The same immutable policy snapshot the registry projects into the native rules. Defaults to no restriction. */
+  readonly policy?: PermissionPolicy;
+  /** Called only for an actual tighten / block. `applied` is whether the change was confirmed. Never alters a decision. */
+  readonly observe?: (decision: Decision, applied: boolean) => void;
 }
 
-type Effect = EvaluateEvent["effect"];
-
-const ROLES: ReadonlyMap<string, Role> = new Map(AGENT_SPECS.map((s) => [s.id, s.role]));
-
-/**
- * Ceiling action -> host tool names (ledger R3, host v2.5.1 registry ids):
- *   read -> read, glob -> glob, grep -> grep, question -> question, skill -> skill, shell -> shell,
- *   edit -> edit, write, patch (all three check the `edit` action).
- * Every other tool name is outside the allowlist, including `execute` (Code Mode), `subagent`, `webfetch`,
- * `websearch`, `opencode_*`, `classify`, `automation_*`, `generate_*`, MCP and plugin tools, the `bash` alias
- * (the host renames it to `shell` before plugin hooks), and unknown names.
- */
-const ACTION_TOOLS: ReadonlyMap<string, readonly string[]> = new Map([
-  ["read", ["read"]],
-  ["glob", ["glob"]],
-  ["grep", ["grep"]],
-  ["question", ["question"]],
-  ["skill", ["skill"]],
-  ["shell", ["shell"]],
-  ["edit", ["edit", "write", "patch"]],
-]);
-
-const allowlistFor = (role: Role): ReadonlySet<string> =>
-  new Set([...ceilingFor(role)].flatMap((action) => ACTION_TOOLS.get(action) ?? []));
-
-const TOOL_ALLOWLIST: Readonly<Record<Role, ReadonlySet<string>>> = Object.freeze({
-  implementer: allowlistFor("implementer"),
-  "read-only": allowlistFor("read-only"),
-});
-
-/** A `Map`, not an object: inherited keys such as "constructor" must not look like known effects. */
-const RANK: ReadonlyMap<string, number> = new Map([
-  ["allow", 0],
-  ["ask", 1],
-  ["deny", 2],
-]);
+const SPECS: ReadonlyMap<string, AgentSpec> = new Map(AGENT_SPECS.map((s) => [s.id, s]));
 
 export function classify(agentID: string | undefined): Identity {
   if (typeof agentID !== "string" || agentID === "") return { kind: "UNIDENTIFIED" };
-  return ROLES.has(agentID) ? { kind: "FREEDOM", id: agentID } : { kind: "NON_FREEDOM", id: agentID };
+  return SPECS.has(agentID) ? { kind: "FREEDOM", id: agentID } : { kind: "NON_FREEDOM", id: agentID };
 }
 
 /**
@@ -61,7 +32,7 @@ export function classify(agentID: string | undefined): Identity {
  */
 export function guardedRole(identity: Identity, state: (id: string) => AgentState): Role | undefined {
   if (identity.kind !== "FREEDOM") return undefined;
-  const role = ROLES.get(identity.id);
+  const role = SPECS.get(identity.id)?.role;
   if (role === undefined) return undefined;
   let current: AgentState;
   try {
@@ -72,19 +43,21 @@ export function guardedRole(identity: Identity, state: (id: string) => AgentStat
   return current === "COLLIDED_DISPOSED" ? undefined : role;
 }
 
-/** The effect a guarded agent may get at most. `received` is returned when the guard has nothing to tighten. */
-function guardedTarget(id: string, role: Role, action: string, received: Effect): { effect: Effect; message?: string } {
-  // An effect outside allow/ask/deny cannot be reasoned about: a guarded agent gets deny (fail-closed).
-  if (!RANK.has(received)) return { effect: "deny", message: `Freedom: ${id} received an unrecognised permission effect` };
-  if (!ceilingFor(role).has(action)) return { effect: "deny", message: `Freedom: ${id} may not ${action}` };
-  if (role === "implementer" && action === "shell" && received === "allow") {
-    return { effect: "ask", message: `Freedom: ${id} requires approval for shell` };
-  }
-  return { effect: received };
+/** The Resolver subject for an identity. */
+function subjectFor(identity: Identity, state: (id: string) => AgentState): DecisionSubject {
+  if (identity.kind === "UNIDENTIFIED") return { kind: "UNIDENTIFIED" };
+  const spec = SPECS.get(identity.id);
+  if (identity.kind === "NON_FREEDOM" || spec === undefined) return { kind: "NON_FREEDOM" };
+  return guardedRole(identity, state) === undefined ? { kind: "COLLIDED_DISPOSED" } : { kind: "MANAGED", spec };
 }
 
-const UNIDENTIFIED_TARGET = (received: Effect): { effect: Effect; message?: string } =>
-  received === "allow" ? { effect: "ask", message: "Freedom: agent identity could not be confirmed" } : { effect: received };
+/** The message for a tightened effect: fixed text plus the agent id and the action name, as before. */
+function messageFor(d: Decision, id: string, action: unknown): string {
+  if (d.reason === "UNIDENTIFIED") return "Freedom: agent identity could not be confirmed";
+  if (d.reason === "UNKNOWN_EFFECT") return `Freedom: ${id} received an unrecognised permission effect`;
+  if (d.freedom_decision === "ask") return `Freedom: ${id} requires approval for ${String(action)}`;
+  return `Freedom: ${id} may not ${String(action)}`;
+}
 
 async function resolveEvaluateIdentity(event: EvaluateEvent, deps: GuardDeps): Promise<Identity> {
   const direct = classify(event.agent);
@@ -94,33 +67,52 @@ async function resolveEvaluateIdentity(event: EvaluateEvent, deps: GuardDeps): P
   return classify(read.agent);
 }
 
+/** Observer failures never reach the authorization path. */
+function notify(deps: GuardDeps, decision: Decision, applied: boolean): void {
+  if (deps.observe === undefined) return;
+  try {
+    deps.observe(decision, applied);
+  } catch {
+    // swallowed: observation can neither change nor block a decision
+  }
+}
+
 /**
  * `permission.hook("evaluate")`. Mutates `event` in place. Never throws (a throw would be a host defect), and
- * never loosens: the final effect is the received one or stricter (allow < ask < deny). An effect value
- * outside the known three is left alone unless the target is `deny`.
+ * never loosens: the final effect is the received one or stricter (allow < ask < deny). The decision comes from
+ * the Resolver. The effect is applied and confirmed separately from the message, and the observer is separate again.
  */
 export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise<void> {
   try {
+    const policy = deps.policy ?? DEFAULT_PERMISSION_POLICY;
     const received = event.effect;
-    let target: { effect: Effect; message?: string };
+    let subject: DecisionSubject;
+    let id = "";
     try {
       const identity = await resolveEvaluateIdentity(event, deps);
-      if (identity.kind === "UNIDENTIFIED") {
-        target = UNIDENTIFIED_TARGET(received);
-      } else {
-        const role = guardedRole(identity, (id) => deps.state(id));
-        if (role === undefined) return; // NON_FREEDOM or COLLIDED_DISPOSED: untouched
-        target = guardedTarget(identity.id, role, event.action, received);
-      }
+      subject = subjectFor(identity, (x) => deps.state(x));
+      if (identity.kind === "FREEDOM") id = identity.id;
     } catch {
-      target = UNIDENTIFIED_TARGET(received);
+      subject = { kind: "UNIDENTIFIED" };
     }
-    const before = RANK.get(received);
-    const after = RANK.get(target.effect);
-    const tighter = before === undefined ? target.effect === "deny" : after !== undefined && after > before;
-    if (!tighter) return;
-    event.effect = target.effect;
-    if (target.message !== undefined) event.message = target.message;
+    const decision = resolveEvaluate(subject, event.action, received, policy);
+    if (decision.disposition !== "TIGHTEN" || decision.freedom_decision === null) return;
+    const target = decision.freedom_decision;
+    let applied = false;
+    try {
+      event.effect = target;
+      applied = event.effect === target;
+    } catch {
+      applied = false;
+    }
+    if (applied) {
+      try {
+        event.message = messageFor(decision, id, event.action);
+      } catch {
+        // The effect stays applied: a message that cannot be written is not a reason to loosen or re-decide.
+      }
+    }
+    notify(deps, decision, applied);
   } catch {
     // Malformed or frozen event: nothing safe to do without throwing into the host.
   }
@@ -128,8 +120,9 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
 
 /**
  * `tool.hook("execute.before")`. Identity comes from `event.agent` only (spec 7). Rejects with `GUARD_BLOCKED`
- * for a guarded agent's tool outside its role's allowlist, and for an UNIDENTIFIED caller. The same rule applies
- * to nested Code Mode calls (`codemode: true`).
+ * for a guarded agent's tool outside its role's allowlist or denied by the owner policy, and for an UNIDENTIFIED
+ * caller. The same rule applies to nested Code Mode calls (`codemode: true`). An allow/ask capability is never a
+ * final permission here: the native rules and the evaluate hook own that.
  */
 export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps): Promise<void> {
   if (typeof event !== "object" || event === null) {
@@ -137,12 +130,16 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
   }
   const identity = classify(event.agent);
   const tool = event.tool;
+  const decision = resolveTool(
+    subjectFor(identity, (id) => deps.state(id)),
+    tool,
+    deps.policy ?? DEFAULT_PERMISSION_POLICY,
+  );
+  if (decision.disposition !== "BLOCK") return;
+  notify(deps, decision, true);
   if (identity.kind === "UNIDENTIFIED") {
     throw new FreedomError("GUARD_BLOCKED", `tool ${String(tool)} called without an agent identity`, { tool });
   }
-  const role = guardedRole(identity, (id) => deps.state(id));
-  if (role === undefined) return;
-  if (typeof tool === "string" && TOOL_ALLOWLIST[role].has(tool)) return;
   throw new FreedomError("GUARD_BLOCKED", `${identity.id} may not use tool ${String(tool)}`, {
     agent: identity.id,
     tool,
@@ -173,8 +170,10 @@ const message = (e: unknown): string => {
 export async function installGuard(
   port: Pick<NativePort, "permissionHook" | "toolHook" | "sessionAgent">,
   registry: { state(id: string): AgentState },
+  policy: PermissionPolicy = DEFAULT_PERMISSION_POLICY,
+  observe?: GuardDeps["observe"],
 ): Promise<GuardInstall> {
-  const deps: GuardDeps = { state: (id) => registry.state(id), sessionAgent: (id) => port.sessionAgent(id) };
+  const deps: GuardDeps = { state: (id) => registry.state(id), sessionAgent: (id) => port.sessionAgent(id), policy, observe };
   let evaluate: NativeRegistration;
   try {
     evaluate = await port.permissionHook((event) => onEvaluate(event, deps));

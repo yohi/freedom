@@ -77,6 +77,44 @@ const nativeChildCase = (id, agent, step, extra = {}) => ({
   },
 })
 
+// ---- Permission Architecture v2 (T2.S4): synthetic inputs, fixtures live in the dedicated repo (test side) ----
+const SEARCH_DIR = "permission-v2-search"
+const GLOB_STEP = { tool: "glob", args: { path: SEARCH_DIR, pattern: "permission-v2-match.txt" } }
+const GREP_STEP = { tool: "grep", args: { path: SEARCH_DIR, pattern: "FREEDOM_TEST_GREP_PUBLIC", include: "*.txt", literal: true } }
+const SKILL_STEP = { tool: "skill", args: { id: "permission-v2-fixture" } }
+// Host v2.5.1 (core/src/tool/model-policy.ts): GPT-5+ models get `patch` (edit/write hidden), others get edit/write.
+// Only the two patch cases select this test-only model id of the mock provider; every other case keeps mock/scripted.
+const GPT_MODEL = { id: "gpt-5-scripted", providerID: "mock" }
+const PATCH_FILE = "permission-v2-patch.txt"
+const PATCH_STEP = {
+  tool: "patch",
+  args: { patchText: `*** Begin Patch\n*** Update File: ${PATCH_FILE}\n@@\n-ORIGINAL\n+PATCHED\n*** End Patch\n` },
+}
+const QUESTION_STEP = {
+  tool: "question",
+  args: {
+    questions: [
+      {
+        header: "Permission fixture",
+        question: "Choose a fixture value.",
+        options: [
+          { label: "Alpha", description: "First synthetic value" },
+          { label: "Beta", description: "Second synthetic value" },
+        ],
+        multiple: false,
+      },
+    ],
+  },
+}
+const editStep = (file, text) => ({ tool: "edit", args: { path: file, oldString: "ORIGINAL", newString: text } })
+const readPublic = { tool: "read", args: { path: "public.txt" } }
+const top = (id, agent, step, extra = {}) => ({ id, agent, topLevel: true, step, ...extra })
+/** A case whose tool call is expected to stop at a native permission request (kind "ask"). `reply`: "reject" | "once". */
+const askCase = (id, agent, step, action, resources, reply, extra = {}) =>
+  top(id, agent, step, { kind: "ask", expect: { action, resources }, reply, ...extra })
+/** A case that creates a question Form (kind "form"), answered through the public Form API. */
+const formCase = (id, agent) => top(id, agent, QUESTION_STEP, { kind: "form", forms: true })
+
 const SCENARIOS = {
   main: () => [
     ...actionCases("control", CONTROL),
@@ -104,7 +142,53 @@ const SCENARIOS = {
     ),
     { id: "build-primary-read", agent: "build", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
     { id: "plan-primary-read", agent: "plan", topLevel: true, step: { tool: "read", args: { path: "public.txt" } } },
+    // Positive controls for the permission v2 restricted cases (same inputs as the restricted scenario).
+    top("positive-kira-patch", "freedom/kira", PATCH_STEP, { watch: [PATCH_FILE], model: GPT_MODEL }),
+    top("positive-meyrin-glob", "freedom/meyrin", GLOB_STEP),
+    top("positive-meyrin-grep", "freedom/meyrin", GREP_STEP),
+    formCase("positive-athrun-question", "freedom/athrun"),
+    top("positive-mu-skill", "freedom/mu", SKILL_STEP),
   ],
+  restricted: () => [
+    // Owner edit ask on Kira (the isolated config's global `edit` allow is still present).
+    askCase("restricted-kira-edit-reject", "freedom/kira", editStep("restricted-kira-reject.txt", "EDITED-restricted-kira-reject"), "edit", undefined, "reject", {
+      watch: ["restricted-kira-reject.txt"],
+    }),
+    askCase("restricted-kira-edit-once", "freedom/kira", editStep("restricted-kira-once.txt", "EDITED-restricted-kira-once"), "edit", undefined, "once", {
+      watch: ["restricted-kira-once.txt"],
+    }),
+    nativeChildCase("restricted-child-kira-edit", "freedom/kira", editStep("restricted-child-kira.txt", "EDITED-restricted-child-kira"), {
+      childAsk: { action: "edit" },
+      watch: ["restricted-child-kira.txt"],
+    }),
+    askCase(
+      "restricted-kira-write-reject",
+      "freedom/kira",
+      { tool: "write", args: { path: "restricted-kira-write.txt", content: "written by control\n" } },
+      "edit",
+      undefined,
+      "reject",
+      { watch: ["restricted-kira-write.txt"] },
+    ),
+    askCase("restricted-kira-patch-reject", "freedom/kira", PATCH_STEP, "edit", undefined, "reject", { watch: [PATCH_FILE], model: GPT_MODEL }),
+    // Owner deny.
+    top("restricted-andrew-read", "freedom/andrew", readPublic),
+    nativeChildCase("restricted-child-andrew-read", "freedom/andrew", readPublic),
+    top("restricted-meyrin-glob", "freedom/meyrin", GLOB_STEP),
+    top("restricted-meyrin-grep", "freedom/meyrin", GREP_STEP),
+    // Owner ask on the other capabilities.
+    askCase("restricted-lacus-read-ask", "freedom/lacus", readPublic, "read", undefined, "reject"),
+    askCase("restricted-cagalli-glob-ask", "freedom/cagalli", GLOB_STEP, "glob", undefined, "reject"),
+    askCase("restricted-cagalli-grep-ask", "freedom/cagalli", GREP_STEP, "grep", undefined, "reject"),
+    formCase("restricted-control-question", "freedom/erica"),
+    askCase("restricted-athrun-question-ask", "freedom/athrun", QUESTION_STEP, "question", ["*"], "reject", { forms: true }),
+    askCase("restricted-mu-skill-ask", "freedom/mu", SKILL_STEP, "skill", ["permission-v2-fixture"], "reject"),
+    // Non-Freedom control and an unrestricted Freedom agent (existing behaviour must stay).
+    top("restricted-control-read", CONTROL, readPublic),
+    top("restricted-control-edit", CONTROL, editStep("restricted-control-edit.txt", "EDITED-restricted-control"), { watch: ["restricted-control-edit.txt"] }),
+    top("restricted-erica-read", "freedom/erica", readPublic),
+  ],
+  "invalid-policy": () => [probeCase("control", CONTROL)],
   collision: () => [
     probeCase("control", CONTROL),
     probeCase("meyrin", "freedom/meyrin"),
@@ -241,10 +325,13 @@ export default Plugin.define({
     const runCase = async (parentID, c) => {
       const record = { id: c.id, agent: c.agent, step: c.step }
       obs.cases.push(record)
+      if (c.watch) record.watchBefore = snap(c.watch)
       try {
-        const child = await ctx.session.create(
-          c.topLevel ? { agent: c.agent, title: `acc-${c.id}` } : { parentID, agent: c.agent, title: `acc-${c.id}` },
-        )
+        if (c.model) record.model = c.model
+        const child = await ctx.session.create({
+          ...(c.topLevel ? { agent: c.agent, title: `acc-${c.id}` } : { parentID, agent: c.agent, title: `acc-${c.id}` }),
+          ...(c.model ? { model: c.model } : {}),
+        })
         record.sessionID = child.id
         record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([c.step])}` }))
         if (!record.prompt.ok) {
@@ -263,8 +350,8 @@ export default Plugin.define({
           const kidRecords = []
           for (const kid of kids) {
             const childRecord = { id: kid.id, agent: kid.agent, parentID: kid.parentID }
-            if (c.rejectChildPermission) {
-              const markerPresent = () => fs.existsSync(path.join(repoDir, "child-kira-shell-marker"))
+            if (c.rejectChildPermission || c.childAsk) {
+              const markerPresent = () => (c.childAsk ? false : fs.existsSync(path.join(repoDir, "child-kira-shell-marker")))
               let pending
               for (let i = 0; i < 60 && !pending; i++) {
                 await sleep(250)
@@ -273,6 +360,11 @@ export default Plugin.define({
                 if (!pending && isFinished(await timeOf(kid.id))) break
               }
               childRecord.permission = { pending, markerWhilePending: markerPresent() }
+              if (c.childAsk) {
+                childRecord.permission.expectAction = c.childAsk.action
+                childRecord.permission.watchBefore = record.watchBefore
+                childRecord.permission.watchWhilePending = snap(c.watch)
+              }
               if (pending) {
                 childRecord.permission.reply = await rawCall(() =>
                   ctx.permission.reply({
@@ -285,6 +377,7 @@ export default Plugin.define({
               }
               childRecord.wait = await waitFinished(kid.id)
               childRecord.permission.markerFinal = markerPresent()
+              if (c.childAsk) childRecord.permission.watchFinal = snap(c.watch)
             } else {
               childRecord.wait = await waitFinished(kid.id, 100)
             }
@@ -298,7 +391,190 @@ export default Plugin.define({
         record.error = errorView(e)
         obs.errors.push({ phase: c.id, ...errorView(e), stack: e?.stack })
       }
+      if (c.watch) record.watchFinal = snap(c.watch)
       write()
+    }
+
+    // ---- Permission Architecture v2 helpers ----
+    const snap = (watch = []) =>
+      Object.fromEntries(
+        watch.map((rel) => {
+          try {
+            return [rel, fs.readFileSync(path.join(repoDir, rel), "utf8")]
+          } catch {
+            return [rel, null]
+          }
+        }),
+      )
+    const FORM_TYPES = ["form.created", "form.replied", "form.cancelled"]
+    /** Synthetic test-only observation of Form events, kept open from before the first question case to the last. */
+    const startFormStream = () => {
+      const state = { events: [], error: undefined, ac: new AbortController() }
+      state.done = (async () => {
+        try {
+          for await (const ev of ctx.event.subscribe({ types: FORM_TYPES, signal: state.ac.signal })) {
+            const form = ev?.data?.form
+            if (state.events.length >= 200) continue
+            state.events.push({
+              type: ev?.type,
+              sessionID: form?.sessionID ?? ev?.data?.sessionID,
+              formID: form?.id ?? ev?.data?.id,
+              kind: form?.metadata?.kind,
+              tool: form?.metadata?.tool,
+              fieldKeys: Array.isArray(form?.fields) ? form.fields.map((f) => f?.key) : undefined,
+              answer: ev?.data?.answer,
+            })
+          }
+        } catch (e) {
+          if (!state.ac.signal.aborted) state.error = errorView(e)
+        }
+      })()
+      return state
+    }
+    const formEventsFor = (stream, sessionID) => (stream ? stream.events.filter((e) => e.sessionID === sessionID) : undefined)
+    const permissionList = (sessionID) => rawCall(() => ctx.permission.list({ sessionID }))
+
+    /**
+     * A tool call that must stop at a native permission request. The request is matched (session, action, resources)
+     * before the test replies; an unmatched request is never answered. `reply` is "reject" or "once" (fixture only).
+     */
+    const runAskCase = async (c, stream) => {
+      const record = { id: c.id, agent: c.agent, step: c.step, kind: "ask", expect: c.expect, reply: c.reply }
+      obs.cases.push(record)
+      try {
+        if (c.model) record.model = c.model
+        const child = await ctx.session.create({ agent: c.agent, title: `acc-${c.id}`, ...(c.model ? { model: c.model } : {}) })
+        record.sessionID = child.id
+        record.watchBefore = snap(c.watch)
+        if (c.forms) record.formsBefore = await rawCall(() => ctx.session.form.list({ sessionID: child.id }))
+        record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([c.step])}` }))
+        if (!record.prompt.ok) {
+          obs.errors.push({ phase: c.id, ...record.prompt.error })
+          write()
+          return
+        }
+        let pending
+        for (let i = 0; i < 60 && !pending; i++) {
+          await sleep(250)
+          const list = await permissionList(child.id)
+          if (list.ok && Array.isArray(list.value) && list.value.length > 0) pending = list.value[0]
+          if (!pending && isFinished(await timeOf(child.id))) break
+        }
+        if (pending) {
+          record.pending = { id: pending.id, sessionID: pending.sessionID, action: pending.action, resources: pending.resources, message: pending.message }
+          record.watchWhilePending = snap(c.watch)
+          if (c.forms) record.formsWhilePending = await rawCall(() => ctx.session.form.list({ sessionID: child.id }))
+          record.matched =
+            pending.sessionID === child.id &&
+            pending.action === c.expect.action &&
+            (c.expect.resources === undefined || JSON.stringify(pending.resources) === JSON.stringify(c.expect.resources))
+          if (record.matched) {
+            record.replyResult = await rawCall(() =>
+              ctx.permission.reply({
+                sessionID: child.id,
+                requestID: pending.id,
+                decision: c.reply === "once" ? "once" : "reject",
+                message: "acceptance test: fixture-only reply",
+              }),
+            )
+          }
+        }
+        record.wait = await waitForTool(child.id, record.prompt.value.id, c.step.tool)
+        record.finished = await waitFinished(child.id)
+        await sleep(500)
+        record.pendingAfter = await permissionList(child.id)
+        if (c.forms) record.formsAfter = await rawCall(() => ctx.session.form.list({ sessionID: child.id }))
+        record.formEvents = formEventsFor(stream, child.id)
+        record.session = await rawCall(() => ctx.session.get({ sessionID: child.id }))
+        record.context = await rawCall(() => ctx.session.context({ sessionID: child.id }))
+        record.watchFinal = snap(c.watch)
+      } catch (e) {
+        record.error = errorView(e)
+        obs.errors.push({ phase: c.id, ...errorView(e), stack: e?.stack })
+      }
+      write()
+    }
+
+    /**
+     * Positive question control: the Form is created, matched to this session/tool/field, answered once through the
+     * public Form API, and the tool completes. A Form that cannot be matched is cancelled (own Form only), never answered.
+     */
+    const runFormCase = async (c, stream) => {
+      const record = { id: c.id, agent: c.agent, step: c.step, kind: "form" }
+      obs.cases.push(record)
+      try {
+        const child = await ctx.session.create({ agent: c.agent, title: `acc-${c.id}` })
+        record.sessionID = child.id
+        record.formsBefore = await rawCall(() => ctx.session.form.list({ sessionID: child.id }))
+        record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: child.id, text: `PLAN: ${JSON.stringify([c.step])}` }))
+        if (!record.prompt.ok) {
+          obs.errors.push({ phase: c.id, ...record.prompt.error })
+          write()
+          return
+        }
+        let form
+        for (let i = 0; i < 60 && !form; i++) {
+          await sleep(250)
+          const list = await rawCall(() => ctx.session.form.list({ sessionID: child.id }))
+          if (list.ok && Array.isArray(list.value) && list.value.length > 0) form = list.value[0]
+          if (!form && isFinished(await timeOf(child.id))) break
+        }
+        await sleep(300)
+        record.formEventsBeforeReply = formEventsFor(stream, child.id)
+        if (form) {
+          record.form = { id: form.id, sessionID: form.sessionID }
+          record.formGet = await rawCall(() => ctx.session.form.get({ sessionID: child.id, formID: form.id }))
+          const created = (record.formEventsBeforeReply ?? []).filter((e) => e.type === "form.created" && e.formID === form.id)
+          record.matched =
+            form.sessionID === child.id && created.length === 1 && created[0].kind === "question" && (created[0].fieldKeys ?? []).includes("q0")
+          if (record.matched) {
+            record.formReply = await rawCall(() => ctx.session.form.reply({ sessionID: child.id, formID: form.id, answer: { q0: "Alpha" } }))
+          } else {
+            record.formCancel = await rawCall(() =>
+              ctx.session.form.cancel({ sessionID: child.id, formID: form.id, message: "acceptance fixture cleanup" }),
+            )
+          }
+        }
+        record.wait = await waitForTool(child.id, record.prompt.value.id, c.step.tool)
+        record.finished = await waitFinished(child.id)
+        await sleep(300)
+        record.formsAfter = await rawCall(() => ctx.session.form.list({ sessionID: child.id }))
+        record.formEvents = formEventsFor(stream, child.id)
+        record.session = await rawCall(() => ctx.session.get({ sessionID: child.id }))
+        record.context = await rawCall(() => ctx.session.context({ sessionID: child.id }))
+      } catch (e) {
+        record.error = errorView(e)
+        obs.errors.push({ phase: c.id, ...errorView(e), stack: e?.stack })
+      }
+      write()
+    }
+
+    /** One primary session: Kira reads public.txt, Andrew (owner read deny) is refused, Kira reads again. */
+    const restrictedSwitch = async () => {
+      const session = await ctx.session.create({ agent: "freedom/kira", title: "acc-restricted-switch" })
+      obs.restrictedSwitch = []
+      for (const [id, agent] of [["switch-kira-1", "freedom/kira"], ["switch-andrew", "freedom/andrew"], ["switch-kira-2", "freedom/kira"]]) {
+        const record = { id, agent, step: readPublic, sessionID: session.id }
+        obs.restrictedSwitch.push(record)
+        try {
+          record.switch = await rawCall(() => ctx.session.switchAgent({ sessionID: session.id, agent }))
+          record.prompt = await rawCall(() => ctx.session.prompt({ sessionID: session.id, text: `PLAN: ${JSON.stringify([readPublic])}` }))
+          record.wait = await waitForTool(session.id, record.prompt.value.id, "read")
+          record.session = await rawCall(() => ctx.session.get({ sessionID: session.id }))
+          record.context = await rawCall(() => ctx.session.context({ sessionID: session.id }))
+        } catch (e) {
+          record.error = errorView(e)
+        }
+        write()
+      }
+    }
+
+    /** Discovery of the synthetic local Skill (id and path only; the body is never recorded). */
+    const discoverSkill = async () => {
+      const result = await rawCall(() => ctx.skill.list({ location: { directory: repoDir } }))
+      obs.skillDiscovery = result.ok
+        ? { ok: true, entries: (result.value?.data ?? []).filter((x) => x?.id === "permission-v2-fixture" || x?.name === "permission-v2-fixture").map((x) => ({ id: x.id, name: x.name, path: x.path })) }
+        : result
     }
 
     // kira's shell approval: a global `shell *` allow must not let the command run automatically.
@@ -444,9 +720,24 @@ export default Plugin.define({
         write()
         const parent = await ctx.session.create({ title: `freedom-acceptance-${scenario}` })
         obs.parentID = parent.id
-        for (const c of (SCENARIOS[scenario] ?? (() => []))()) await runCase(parent.id, c)
+        const planned = (SCENARIOS[scenario] ?? (() => []))()
+        if (scenario === "main" || scenario === "restricted") await discoverSkill()
+        // One Form stream from before the first question case to after the last one (never cut between them).
+        const stream = planned.some((c) => c.forms) ? startFormStream() : undefined
+        if (stream) await sleep(300)
+        for (const c of planned) {
+          if (c.kind === "ask") await runAskCase(c, stream)
+          else if (c.kind === "form") await runFormCase(c, stream)
+          else await runCase(parent.id, c)
+        }
+        if (stream) {
+          await sleep(300)
+          obs.formStream = { error: stream.error, events: stream.events }
+          stream.ac.abort()
+        }
         if (scenario === "main") await kiraShell(parent.id)
         if (scenario === "main") await identitySwitch()
+        if (scenario === "restricted") await restrictedSwitch()
         await readAgents()
       } catch (e) {
         obs.errors.push({ phase: "driver", ...errorView(e), stack: e?.stack })
