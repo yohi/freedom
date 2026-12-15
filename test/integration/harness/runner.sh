@@ -11,7 +11,7 @@
 #   runner.sh exec ROOT CMD [ARG...]        -> runs CMD isolated, cwd ROOT/repo (use for `--version` too)
 #   runner.sh start-mock ROOT PYTHON PORT [DELAY]
 #   runner.sh start-web ROOT PYTHON PORT    -> loopback HTTPS Mock + CONNECT proxy (research.fetch acceptance only)
-#   runner.sh start-server ROOT BIN PORT    -> password read from ROOT/server.password; optional ROOT/server.env (3 keys)
+#   runner.sh start-server ROOT BIN PORT    -> password read from ROOT/server.password; optional ROOT/server.env
 #   runner.sh stop ROOT                     -> stops this run's processes by pid; fails (keeping the pidfiles) when
 #                                              one of them is still alive afterwards
 set -eu
@@ -173,11 +173,14 @@ case "$cmd" in
     [ -n "$bin" ] && [ -n "$port" ] || die "usage: start-server ROOT BIN PORT"
     [ -f "$root/server.password" ] || die "missing $root/server.password"
     password=$(cat "$root/server.password")
-    # Optional ROOT/server.env (research.fetch acceptance): exactly HTTPS_PROXY (loopback only), NO_PROXY and
-    # NODE_EXTRA_CA_CERTS (this root's throw-away CA). Parsed line by line and never sourced or evaluated.
+    # Optional ROOT/server.env (research.fetch acceptance): HTTPS_PROXY (loopback only), NO_PROXY,
+    # NODE_EXTRA_CA_CERTS (this root's throw-away CA), and optional test-only FREEDOM_ACCEPTANCE_TRACE
+    # (this root's paired-observation sidecar).
+    # Parsed line by line and never sourced or evaluated.
     proxy_v=""
     noproxy_v=""
     ca_v=""
+    trace_v=""
     if [ -f "$root/server.env" ]; then
       while IFS= read -r line || [ -n "$line" ]; do
         key=${line%%=*}
@@ -199,6 +202,11 @@ case "$cmd" in
             [ "$val" = "$root/certs/ca.crt" ] || die "invalid NODE_EXTRA_CA_CERTS in server.env"
             ca_v=$val
             ;;
+          FREEDOM_ACCEPTANCE_TRACE)
+            [ -z "$trace_v" ] || die "duplicate FREEDOM_ACCEPTANCE_TRACE in server.env"
+            [ "$val" = "$root/rf-observations.jsonl" ] || die "invalid FREEDOM_ACCEPTANCE_TRACE in server.env"
+            trace_v=$val
+            ;;
           *) die "unsupported key in server.env" ;;
         esac
       done < "$root/server.env"
@@ -209,6 +217,9 @@ case "$cmd" in
       set -- "$bin" serve --hostname 127.0.0.1 --port "$port" --print-logs --log-level info
       if [ -n "$proxy_v" ]; then
         set -- HTTPS_PROXY="$proxy_v" NO_PROXY="$noproxy_v" NODE_EXTRA_CA_CERTS="$ca_v" "$@"
+      fi
+      if [ -n "$trace_v" ]; then
+        set -- FREEDOM_ACCEPTANCE_TRACE="$trace_v" "$@"
       fi
       isolated_env "$root" OPENCODE_PASSWORD="$password" "$@"
     ) < /dev/null > "$root/server.log" 2>&1 &

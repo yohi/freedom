@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import plugin, { setup } from "../../src/server.js";
 import { AGENT_SPECS } from "../../src/agents/catalog.js";
@@ -423,6 +426,59 @@ describe("permissions option", () => {
       expect.objectContaining({ capability: "research.fetch", reason: "ASK_NOT_SUPPORTED", applied: true }),
     ]);
     spy.mockRestore();
+  });
+
+  it("acceptance trace records an evaluate event and decision together only when opted in", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "freedom-server-trace-"));
+    const home = path.join(root, "home");
+    const traceFile = path.join(root, "rf-observations.jsonl");
+    fs.mkdirSync(home);
+    fs.writeFileSync(path.join(root, ".freedom-run"), "");
+    const previous = {
+      home: process.env.HOME,
+      autoUpdate: process.env.OPENCODE_DISABLE_AUTOUPDATE,
+      trace: process.env.FREEDOM_ACCEPTANCE_TRACE,
+    };
+    process.env.HOME = home;
+    process.env.OPENCODE_DISABLE_AUTOUPDATE = "1";
+    process.env.FREEDOM_ACCEPTANCE_TRACE = traceFile;
+    const spy = quiet();
+    try {
+      const enable = { "freedom/erica": { "research.fetch": { allow: ["https://docs.freedom.test/"] } } };
+      const { ctx, calls } = makeCtx({ permissions: { enable, observe: true } });
+      await setup(ctx);
+      const event = {
+        sessionID: "test-session",
+        agent: "freedom/erica",
+        action: "webfetch",
+        resources: ["https://evil.test/private"],
+        effect: "allow",
+      };
+      await calls.evaluate!(event);
+      const traces = fs.readFileSync(traceFile, "utf8").trim().split("\n");
+      expect(traces).toHaveLength(1);
+      const trace = JSON.parse(traces[0]!) as {
+        correlationID: string;
+        event: { sessionID: string; resources: string[]; effect: string };
+        decision: { capability: string; freedom_decision: string; applied: boolean };
+      };
+      expect(trace.correlationID).toMatch(/^evaluate-\d+$/);
+      expect(trace.event).toMatchObject({ sessionID: "test-session", resources: event.resources, effect: "deny" });
+      expect(trace.decision).toMatchObject({ capability: "research.fetch", freedom_decision: "deny", applied: true });
+      expect(fs.statSync(traceFile).mode & 0o077).toBe(0);
+      const publicLog = logged(spy).filter((line) => line.startsWith("[freedom] {")).join("\n");
+      expect(publicLog).toContain('"capability":"research.fetch"');
+      expect(publicLog).not.toContain("evil.test");
+    } finally {
+      if (previous.home === undefined) delete process.env.HOME;
+      else process.env.HOME = previous.home;
+      if (previous.autoUpdate === undefined) delete process.env.OPENCODE_DISABLE_AUTOUPDATE;
+      else process.env.OPENCODE_DISABLE_AUTOUPDATE = previous.autoUpdate;
+      if (previous.trace === undefined) delete process.env.FREEDOM_ACCEPTANCE_TRACE;
+      else process.env.FREEDOM_ACCEPTANCE_TRACE = previous.trace;
+      spy.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("a throwing logger neither blocks nor changes a decision", async () => {

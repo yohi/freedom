@@ -98,7 +98,7 @@ export async function pickPorts(web: boolean): Promise<{ serverPort: number; moc
 function writeServerEnv(root: string, webPort: number): void {
   fs.writeFileSync(
     path.join(root, "server.env"),
-    `HTTPS_PROXY=http://127.0.0.1:${webPort}\nNO_PROXY=127.0.0.1,localhost\nNODE_EXTRA_CA_CERTS=${path.join(root, "certs", "ca.crt")}\n`,
+    `HTTPS_PROXY=http://127.0.0.1:${webPort}\nNO_PROXY=127.0.0.1,localhost\nNODE_EXTRA_CA_CERTS=${path.join(root, "certs", "ca.crt")}\nFREEDOM_ACCEPTANCE_TRACE=${path.join(root, "rf-observations.jsonl")}\n`,
     { mode: 0o600 },
   );
 }

@@ -638,25 +638,38 @@ function correlateResearchObservations(s: Scenario): {
   evaluations: Obs["evaluateEvents"];
   decisions: Array<Record<string, unknown>>;
 } {
-  const evaluations = s.obs.evaluateEvents.map((event) => ({ ...event }));
-  const decisions = freedomLines(s);
-  const targetEvaluations = evaluations.filter((event) =>
-    event.action === "webfetch" && event.effect === "deny" &&
-    event.message === "Freedom: freedom/erica may not webfetch" &&
-    event.agent === "freedom/erica" && event.sessionID !== undefined,
-  );
-  const targetDecisions = decisions.filter((decision) =>
-    decision.stage === "evaluate" && decision.agent === "freedom/erica" &&
-    decision.capability === "research.fetch",
-  );
-  // The fixture runs one case at a time; both observation streams preserve that order.
-  // Refuse to synthesize a link unless the complete test-only streams have a one-to-one match.
-  if (targetEvaluations.length === targetDecisions.length) {
-    targetEvaluations.forEach((event, index) => {
-      const correlationID = `${s.name}:${event.sessionID}:${index}`;
-      event.correlationID = correlationID;
-      targetDecisions[index]!.correlationID = correlationID;
-    });
+  const evaluations: Obs["evaluateEvents"] = [];
+  const decisions: Array<Record<string, unknown>> = [];
+  let trace = "";
+  try {
+    trace = fs.readFileSync(path.join(s.root, "rf-observations.jsonl"), "utf8");
+  } catch {
+    return { evaluations, decisions };
+  }
+  for (const line of trace.split("\n")) {
+    if (line === "") continue;
+    try {
+      const record = JSON.parse(line) as {
+        correlationID?: unknown;
+        event?: unknown;
+        decision?: unknown;
+      };
+      if (
+        typeof record.correlationID !== "string" || !/^evaluate-\d+$/.test(record.correlationID) ||
+        typeof record.event !== "object" || record.event === null ||
+        typeof record.decision !== "object" || record.decision === null
+      ) continue;
+      evaluations.push({
+        ...(record.event as Obs["evaluateEvents"][number]),
+        correlationID: record.correlationID,
+      });
+      decisions.push({
+        ...(record.decision as Record<string, unknown>),
+        correlationID: record.correlationID,
+      });
+    } catch {
+      // An absent or malformed paired record cannot establish a correlation.
+    }
   }
   return { evaluations, decisions };
 }

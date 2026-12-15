@@ -588,6 +588,24 @@ describe("observation", () => {
     await expectBlocked(onExecuteBefore(execEvent("execute", "freedom/kira"), thrower));
   });
 
+  it("emits the evaluated event and applied decision together as test evidence", async () => {
+    const observations: Array<{ correlationID: string; event: unknown; decision: unknown; applied: boolean }> = [];
+    const ev = evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" });
+    await onEvaluate(ev, {
+      ...withPolicy(policy),
+      onEvaluateObservation: (observation) => observations.push(observation),
+    });
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      event: ev,
+      decision: { stage: "evaluate", agent: "freedom/kira", freedom_decision: "ask" },
+      applied: true,
+    });
+    expect(observations[0]?.correlationID).toEqual(expect.any(String));
+    expect(Object.isFrozen(observations[0])).toBe(true);
+    expect(Object.isFrozen(observations[0]?.event)).toBe(true);
+  });
+
   it("frozen event reports applied=false", async () => {
     const { seen, observe } = record();
     const ev = Object.freeze(evalEvent({ agent: "freedom/kira", action: "edit", effect: "allow" }));
