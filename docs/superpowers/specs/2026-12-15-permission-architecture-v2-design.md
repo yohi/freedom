@@ -1,6 +1,7 @@
 # Freedom Permission Architecture v2 — Permission Foundation 設計書
 
 - Revision: R0.1.0 / As-of: 2026-12-15 JST
+- 限定文書是正: F-001 Unattended / F-002 正の対照 / F-003 観測部分適用（設計採択・Revision・実装範囲不変）
 - Repository: `yohi/freedom`
 - Baseline: v0.4.0, master `2dbffa03e78093af815be791a09d7454a02ff1f9`（公開Release確認済み）
 - Target: v0.5.0候補。バージョン更新・公開は別承認。
@@ -23,6 +24,8 @@
 固定Host OpenCode v2.5.1では、`permission/policy.ts` のoverrideはlast-match-wins、複数Resourceの評価はdeny > ask > allow。`config/plugin/agent.ts` はAgentのpermissionsへGlobal規則等をappendし、`permission.ts` はAgent/Sessionを合成する。Native base denyとManaged Policy denyはevaluate hook前に確定し、Managed Policy由来の必須askはhook後にも適用される。一方 `plugin/hooks.ts` は同じeventを登録順にcallbackへ渡し、通常hookのeffectは後続hookで変更可能。`tool.ts` はexecute.before後のevent.tool/inputで実行対象を選択する。Managed Policy `tool.use` はaction:resourceでありAgent selectorは現行schemaで確認できない。
 
 従って、NativeルールとGuardの二重化は防御の改善だが、最終強制点ではない。Freedomの判定後のhook改変、Toolの実装差し替え、permission非経由Tool、同一プロセス/OSユーザーの悪意あるコード、設定の事前上書きはTrust Boundary外または未保証。FreedomはHostと採用Pluginの信頼を前提とする。実効権限逸脱は現時点で未観測で、未実証と観測された失敗を区別する。実機で機密/実データの保護をFreedom単体に依存させない。既存#5/#7・dotfiles-ai#207の残余受入を維持。
+
+**Unattended境界（F-001）:** 固定Host [permission.ts L265–294](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission.ts#L265-L294) の `evaluateInput` は、対話実行（`Unattended === undefined`）では通常hookのaskをNative承認に渡す一方、非対話実行（`Unattended !== undefined`）では通常hook後のaskをHostのUnattended規則で再評価し、条件成立時にallow、成立しなければdenyへ解決する。hookがallowをaskへ厳格化した場合も、明示的Unattended allow等の条件でallowに解決可能。Managed Policy由来の必須askは別経路で、無人実行時denyとなる。これは後続Pluginによる上書きとは別のHost正規処理。Freedomのaskは全実行形態で人間の毎回承認を保証しない。人間の承認を必須とする非対話/無人実行への適用は今回の保証対象外・HOLD（別途Human Owner判断）。Host改修・Monkey Patch・独自承認UI・新権限機構は導入せず、この経路のRuntime再現も今回要求しない。
 
 ## 3. Domain Contract
 
@@ -80,17 +83,17 @@ AgentRegistryは新規Agent contributionに上記を設定するだけ。同名�
 
 Identityは既存のevent.agent優先、欠落時のみsessionAgent lookup。未識別のままなら既知allow→ask、ask/denyは維持、未知effect→deny（今回の限定強化）。Freedom管理IDはCOLLIDED_DISPOSED以外でGuard継続。state取得失敗はUNKNOWN扱い。非Freedomと撤去確認済み衝突Agentはeffect不変（未知effectも変更しない）。管理対象では未知action/effectをdeny。正常時 `max(rank(invariant),rank(owner-or-invariant),rank(native_received))` をFreedom決定とする。Nativeのdeny/askをallowにしない。Policyの制限はNativeの既定Resource制約に追加するので、既定Resourceルールを書き直す独自評価器を作らない。
 
-`onEvaluate` は既存非throw契約。malformed/frozen eventへ代入不能なら強制成功と報告しない。unknown effectをdenyにする処理は既知3値の単純順位比較で落とさない。Freedomの判定を他pluginによる最終判定と同一視しない。
+`onEvaluate` は既存非throw契約。malformed/frozen eventへ代入不能なら強制成功と報告しない。unknown effectをdenyにする処理は既知3値の単純順位比較で落とさない。effect適用（代入と直後の一致確認）とmessage更新は分離し、effect適用成功後にmessageの更新が失敗してもeffectを戻さず、`applied=true` のまま観測する（§6）。effect適用を確認できなければ `applied=false`（未確認であり無変更の保証ではない）。message/Observer失敗で再判定・緩和しない。既存Kira shellの承認メッセージ `Freedom: freedom/kira requires approval for shell`（message書込み可能時）を維持。Freedomの判定を他pluginまたはHostの最終判定と同一視しない。
 
 ### 5.3 Tool execute.before
 
-既存の直接event.agentのみ使用（欠落/不正はreject、session fallbackなし）。固定Tool mapからCapabilityを引き、Invariant/OwnerのdenyならFreedomError `GUARD_BLOCKED` で処理前拒否。未知Toolもreject。allow/askはこのhookだけで許可決定しない。askはNative規則とevaluate hookで要求し、Native承認が実際に必要なTool経路であることを受入で確認する。`permission.assert` を呼ばないToolへaskを擬似適用しない。現行6 CapabilityのNative action対応経路で承認の成立が示せないものは当該Owner ask設定の利用受入をBLOCKEDとし、安全な拒否または別Owner判断まで未対応として扱う。追加の独自承認UIや承認の自動返信は導入しない。後続hookのtool/input書換え・effect緩和を本方式で根絶したとは主張しない。`guardedRole`、既存error code、非Freedom非干渉、G1/G2、登録順/撤去順を維持。
+既存の直接event.agentのみ使用（欠落/不正はreject、session fallbackなし）。固定Tool mapからCapabilityを引き、Invariant/OwnerのdenyならFreedomError `GUARD_BLOCKED` で処理前拒否。未知Toolもreject。allow/askはこのhookだけで許可決定しない。askはNative規則とevaluate hookで要求し、対話実行（Unattended未設定、隔離Mock、Native pendingを照合して試験用応答）でNative承認が実際に必要なTool経路であることを受入で確認する。非対話実行では§2のHost再評価があり、人間による毎回の承認は保証しない。人間承認必須の非対話利用はHOLD。`permission.assert` を呼ばないToolへaskを擬似適用しない。現行6 CapabilityのNative action対応経路で承認の成立が示せないものは当該Owner ask設定の利用受入をBLOCKEDとし、安全な拒否または別Owner判断まで未対応として扱う。追加の独自承認UIや承認の自動返信は導入しない。後続hookのtool/input書換え・effect緩和を本方式で根絶したとは主張しない。`guardedRole`、既存error code、非Freedom非干渉、G1/G2、登録順/撤去順を維持。
 
 ## 6. Decision / Observation
 
 純粋な判定は `Decision` を返し、`stage` (evaluate / execute.before)、`agent`（固定IDまたはUNIDENTIFIED/NON_FREEDOM/COLLIDED_DISPOSED）、`capability`（固定IDまたはUNKNOWN）、`invariant`/`owner`/`native_received`（既知effectまたはnull）、`freedom_decision`（effectまたはnull）、`reason`（固定enum）、`disposition`（UNCHANGED/TIGHTEN/BLOCK/PASS_THROUGH/REQUIRE_NATIVE）、`final_host_effect: "UNKNOWN"` を保持。execute.beforeのREQUIRE_NATIVEは承認済みを意味しない。固定reason: NATIVE_UNCHANGED, NATIVE_MORE_RESTRICTIVE, INVARIANT_LIMIT, OWNER_RESTRICTION, UNKNOWN_EFFECT, UNKNOWN_CAPABILITY, UNIDENTIFIED, NOT_MANAGED, NATIVE_REQUIRED。Reasonの優先順位は非管理、未識別、未知effect、未知Capabilityの順。正常evaluateでは受領値より厳しい決定でownerがinvariantより厳しければOWNER_RESTRICTION、それ以外はINVARIANT_LIMIT。受領値が両者より厳しければNATIVE_MORE_RESTRICTIVE、同順位ならNATIVE_UNCHANGED。toolのdenyはownerがinvariantより厳しければOWNER_RESTRICTION、それ以外はINVARIANT_LIMIT。allow/askをNativeへ委ねる場合はNATIVE_REQUIRED。native_receivedは当該hook入口の値でありNative規則そのものの出典ではない。
 
-`observe:true` の場合、実際にtightenに成功したevaluate、execute.beforeでのBLOCK、代入失敗の限定診断を既存loggerへJSON 1行で出す。固定語彙のみ、ログにはsession/message/call ID、raw agent/tool名、input/resources、Prompt、Credential、path、error生文字列を含めない。`applied` (true/false) を分離し、ログ失敗は判定に影響させない。setupごと最大100行、その後固定の打切り通知1行まで（全観測を保証しない）。既定無効、永続ストア・新Tool/APIなし。非Freedom・撤去済み衝突Agentは観測しない。拒否例外の既存メッセージ契約は維持、今回追加する観測/設定エラーに生データを含めない。
+`observe:true` の場合、実際にtightenに成功したevaluate、execute.beforeでのBLOCK、代入失敗の限定診断を既存loggerへJSON 1行で出す。固定語彙のみ、ログにはsession/message/call ID、raw agent/tool名、input/resources、Prompt、Credential、path、error生文字列を含めない。`applied` (true/false) はevaluateではeffect変更の適用結果のみ（代入後に期待effectとの一致を確認できればtrue、未確認はfalse）、execute.beforeのBLOCKでは既存 `GUARD_BLOCKED` による拒否適用を表す。effect適用成功後のmessage更新失敗はtrueを維持し、Observer失敗とともに認可結果とは独立に扱う。effectの部分成功を未適用とせず、`final_host_effect: "UNKNOWN"` を変更しない。追加観測フィールドは作らない。ログ失敗は判定・拒否例外に影響させない。setupごと最大100行、その後固定の打切り通知1行まで（全観測を保証しない）。既定無効、永続ストア・新Tool/APIなし。非Freedom・撤去済み衝突Agentは観測しない。拒否例外の既存メッセージ契約は維持、今回追加する観測/設定エラーに生データを含めない。
 
 ## 7. 安全条件と受入
 
@@ -100,8 +103,8 @@ Identityは既存のevent.agent優先、欠落時のみsessionAgent lookup。未
 | PA-02 | 空/既存options互換、追加制限のみ、無効設定は登録0、未知/不正/昇格/動的Capabilityを拒否、snapshot不変 |
 | PA-03 | Resolverの全effect合成、未知effect/action、Identity/Registry各状態、Native非緩和、既存非Freedom/衝突非干渉 |
 | PA-04 | Native既定prefix同一、制限規則の追加、同一snapshotをGuardへ注入、登録失敗/撤去/stream loss契約維持 |
-| PA-05 | 実Host/MockのPrimary・Native Child・同一Session切替、Kira edit ask/reject/承認、Owner deny、read-only禁止、正の対照と副作用確認、無効options無登録 |
-| PA-06 | 構造化Reason/観測、no secret、上限、観測失敗非干渉、final_host_effect UNKNOWN。後段hookの限界は仕様上明示、実機安全性を誇張しない |
+| PA-05 | 対話実行（Unattended未設定）の実Host/MockのPrimary・Native Child・同一Session切替、Kira edit ask/reject/承認、Owner deny、read-only禁止、正の対照と副作用確認、無効options無登録。非対話の承認保証は対象外/HOLD。既存mainのedit/write/read等の成功対照と、追加するpatch/glob/grep/question/skillの成功対照を区別し、各制限caseの入力・実行主体・期待effect・Tool/Form結果・副作用/非露出へ追跡可能にする（Plan T2.S4）。有効な成功対照が成立しなければ該当受入をPASSにしない |
+| PA-06 | 構造化Reason/観測、no secret、上限、effect適用成功・message更新失敗の部分成功、観測失敗非干渉、final_host_effect UNKNOWN。後段hookの限界は仕様上明示、実機安全性を誇張しない |
 | PA-07 | 既存Unit/Typecheck/Build/Integration（非skip）/Package成功、最終tgz実物の8 Spec js/d.tsと新規3モジュール js/d.ts、metadata/allowlist、SHA-256記録 |
 | PA-08 | G1/G2既存契約、G3 FAIL/HOLD、G3_CONFIRMED=false、Session Preparation/Handoff HOLD、Task 8未実装、Tool未登録。#14〜#16 HOLD、通常環境未変更 |
 

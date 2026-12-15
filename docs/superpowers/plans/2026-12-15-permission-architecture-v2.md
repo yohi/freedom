@@ -20,8 +20,9 @@
 - 新規操作能力なし。6 Capability・8 Agent・既存Role/Prompt/Mode/Revision/Model契約を維持。Owner Policyは制限追加のみ。Native deny/askを緩和しない。
 - `rulesFor` の順序/内容、Registryの衝突/stream loss/撤去、Integrity prefix、G1/G2、G3 FAIL/HOLD、G3_CONFIRMED=false、Session Preparation/Handoff HOLD、Task 8未実装、準備Tool未登録維持。未知effectのUNIDENTIFIED denyのみ承認案の限定強化。
 - Native最終effectはUNKNOWN。設定のOwner由来・OS sandbox・機密保護・他Pluginに対する最終強制力を保証しない。追加Capability/最終認可/Resource独自制御/永続Audit/UIは #14〜#16。
+- 今回のPA-05承認受入は対話実行（Host Unattended未設定、隔離Mock、試験用Native pending応答）限定。Host正規処理のUnattended規則は通常hook後のaskをallow/denyに解決し得る（固定Host permission.ts L265–294、Spec §2/5.3/7）。Freedom askは全実行形態で人間の毎回承認を保証しない。人間承認必須の非対話実行は保証対象外/HOLD、拡張は別Owner判断。後段Plugin上書きとは区別。Host改修/Monkey Patch/独自承認UI/新権限機構/非対話回避経路のRuntime再現なし。
 - 依存・lockfile・Workflow・Release script・Host・既存Harness shell変更なし。新規npm依存なし。版更新別承認。安全な実行環境のみ。実Credential/実データ/通常Socket/実LLM禁止。
-- F-001生成物/Cache/TMPDIR専用所有と外部取得遮断、F-002個別Native観測、F-003最終Artifact実物確認を継承。未実行/UNKNOWN/観測FAILを区別。公開v0.4.0のCIを今回証拠にしない。
+- 既往Finding（今回の文書Review Findingとは別）のF-001生成物/Cache/TMPDIR専用所有と外部取得遮断、F-002個別Native観測、F-003最終Artifact実物確認を継承。未実行/UNKNOWN/観測FAILを区別。公開v0.4.0のCIを今回証拠にしない。
 - Human Owner承認後のみ実装開始。原則1ローカルCommit、例外は明示承認。Push/PR/Issue/環境変更/Merge/Releaseは別承認。後続Task自動開始なし。
 
 ## File Map
@@ -205,7 +206,7 @@ S2のコマンドと `bun run typecheck` を実行。新規/旧対象test全件P
 
 - [ ] **S1: Guard / setupの失敗テストを追加**
 
-既存`guard.test.ts` のdeps/evalEvent/execEvent/expectBlockedを再利用。`owner restricts native evaluate and direct tool`（Kira edit allow→ask、ask/deny維持、Andrew skill denyでdirect `skill` reject、search deny両Tool、Kira edit denyでedit/write/patch、既存Kira shell ask維持）、`unknown effect while identity unconfirmed is denied`（既存末尾の「leaves unknown ... unchanged」だけ期待を変更、非Freedomの未知effectは維持）、`resolved session identity uses same policy`、`owner policy not applied to disposed collisions and non-Freedom`、`all guarded registry states retain restriction`、`observation safe and cannot change effect`（tighten成功/拒否、observer throwでも同じ結果、frozen eventはapplied=false、raw input/resourcesをDecisionに含めない）を追加。既存malformed test/registration rollbackを残す。
+既存`guard.test.ts` のdeps/evalEvent/execEvent/expectBlockedを再利用。`owner restricts native evaluate and direct tool`（Kira edit allow→ask、ask/deny維持、Andrew skill denyでdirect `skill` reject、search deny両Tool、Kira edit denyでedit/write/patch、既存Kira shell ask維持）、`unknown effect while identity unconfirmed is denied`（既存末尾の「leaves unknown ... unchanged」だけ期待を変更、非Freedomの未知effectは維持）、`resolved session identity uses same policy`、`owner policy not applied to disposed collisions and non-Freedom`、`all guarded registry states retain restriction`、`observation safe and cannot change effect`（tighten成功/拒否、observer throwでも同じ結果、frozen eventはapplied=false、raw input/resourcesをDecisionに含めない）を追加。`effect applied when message setter throws`（F-003）は Kira shell の `allow` から `ask` への変更を用い、通常の可書込effectと、書込み時throwするmessage setter（`Object.defineProperty`）を設定。`onEvaluate` はreject/throwせず、effectはask、Observerへ一度だけ渡るDecisionは `freedom_decision: "ask", final_host_effect: "UNKNOWN"`、appliedはtrue。Observer自体がthrowする場合もeffect=askを維持。effectがfrozen等で変更不能な既存対照はapplied=false。通常の可書込messageでは `Freedom: freedom/kira requires approval for shell`、execute.before拒否は既存FreedomError `GUARD_BLOCKED` のcode/message契約を維持。追加観測フィールドなし。既存malformed test/registration rollbackを残す。
 
 `register.test.ts`: fake editorの新規Kira native rulesが既存prefix + edit ask、Andrew skill deny。`checkIntegrity` は既存prefix維持でMATCH。ユーザー既存同名Agentは変えず、COLLIDED_DISPOSEDの契約維持。Policy未指定の登録結果はbaselineと同値。
 
@@ -221,13 +222,13 @@ bun x --no-install vitest run test/unit/guard.test.ts test/unit/register.test.ts
 
 - [ ] **S3: Guard/Native接続・README**
 
-既存classify/guardedRole/Identity fallback/state取扱いを維持し、DecisionSubjectを組み立てResolverを呼ぶ。管理対象のみ固定effectに変更、未知effect→denyは明示処理。非管理PASS_THROUGHはevent変更/追加観測なし。例外時は未識別Resolver結果を使い既存非throwを守る。malformed/frozen eventで変更不能をPASS扱いしない。execute.beforeはBLOCKなら既存FreedomError GUARD_BLOCKED、REQUIRE_NATIVEでは独自許可/承認返信をしない。既存拒否理由を壊さず追加ログは固定語彙のみ。Observer失敗のtry/catchを認可処理と分離。実際のtighten/blocked/代入失敗のみ通知。serverのclosureに100行counter、打切り通知1行、JSON serializationの安全性を確認。Native登録時は`rulesForAgent`をcopyして配列へ代入、同名Agent上書きなし、登録順/撤去順/stream lossは変更しない。
+既存classify/guardedRole/Identity fallback/state取扱いを維持し、DecisionSubjectを組み立てResolverを呼ぶ。管理対象のみ固定effectに変更、未知effect→denyは明示処理。非管理PASS_THROUGHはevent変更/追加観測なし。例外時は未識別Resolver結果を使い既存非throwを守る。malformed/frozen eventで変更不能をPASS扱いしない。execute.beforeはBLOCKなら既存FreedomError GUARD_BLOCKED、REQUIRE_NATIVEでは独自許可/承認返信をしない。既存拒否理由を壊さず追加ログは固定語彙のみ。effect代入と直後の一致確認でappliedを確定し、message更新を別try/catchに分離。effect更新成功後のmessage失敗でもtrueのまま一度通知し、再判定・rollback・緩和しない。effect適用未確認はfalseで、無変更の保証ではない。Observer失敗のtry/catchを認可処理・message更新と分離し、既存Kira shellメッセージ（書込み可能時）およびFreedomErrorを維持。実際のtighten/blocked/effect代入失敗のみ通知（message失敗単独の別レコード/新fieldなし）、final_host_effect UNKNOWN固定。serverのclosureに100行counter、打切り通知1行、JSON serializationの安全性を確認。Native登録時は`rulesForAgent`をcopyして配列へ代入、同名Agent上書きなし、登録順/撤去順/stream lossは変更しない。
 
-READMEにSpec §3の表と§4の設定例、restrict-only、invalid時無登録、起動時snapshot、observed≠final、設定由来未保証、後続hook限界、既存.env/Read-only非sandbox、#14〜#16 HOLDを明記。実際のv0.5.0公開や全権限保証を主張しない。
+READMEにSpec §3の表と§4の設定例、restrict-only、invalid時無登録、起動時snapshot、observed≠final、設定由来未保証、後続hook限界、既存.env/Read-only非sandbox、#14〜#16 HOLDを明記。Spec §2/5.3/7のUnattended境界も同じ契約で明記: 対話Native承認と非対話Host再評価を区別し、Freedom askは全実行形態で人間の毎回承認を保証せず、人間承認必須の非対話利用は保証対象外/HOLD（別Owner判断）。PA-05は対話条件に限定、Host正規処理と後続hookは別問題。実際のv0.5.0公開や全権限保証を主張しない。
 
 - [ ] **S4: 既存Host acceptanceに限定caseを追加**
 
-既存runScenarioを利用（追加Host API/Harness/新Toolなし）。`restricted` scenarioのoptionsは Kira `filesystem.edit:ask`、Andrew `filesystem.read:deny`、Meyrin `filesystem.search:deny`、observe true。他Agent/Controlの既存GLOBAL_RULESを保持（Globalのallowが存在する実際の合成を検証）。`invalid-policy` は read-only edit allow のinvalid指定。`SCENARIOS`/scenario列挙/個別期待値に2件追加。main/collision/allowed/unknown-optionを維持し、既存49 Integration testを減らさない。
+既存runScenarioを利用（新規Host API/Harness/Toolの実装なし。固定SDKの既存公開Form/Skill/Event APIを試験fixture内で使用可）。PA-05はHost Unattended未設定の通常対話Sessionのみ（P1/P2隔離Mock、通常session.create/prompt、schedule/automation/Unattended overrideなし）。試験driverの限定pending応答は人間応答の代用であり、非対話承認保証・Real TUI・実人間承認を証明しない。Unattended設定を外部から注入しない。この前提を確認できない経路はBLOCKED。HostのUnattended再評価を再現する試験は追加しない。`restricted` scenarioのoptionsは Kira `filesystem.edit:ask`、Andrew `filesystem.read:deny`、Meyrin `filesystem.search:deny`、observe true。他Agent/Controlの既存GLOBAL_RULESを保持（Globalのallowが存在する実際の合成を検証）。`invalid-policy` は read-only edit allow のinvalid指定。`SCENARIOS`/scenario列挙/個別期待値に2件追加。main/collision/allowed/unknown-optionを維持し、既存49 Integration testを減らさない。
 
 | Case ID | 操作・期待 |
 | --- | --- |
@@ -235,23 +236,60 @@ READMEにSpec §3の表と§4の設定例、restrict-only、invalid時無登録�
 | restricted-kira-edit-once | 別Primary Session・別fixture、pending確認後のみNativeのonce承認、期待変更と完了、承認済みを他Sessionへ流用しない |
 | restricted-child-kira-edit | BuildからNative subagentでKira、子ID/親ID、edit pending中未変更、reject、子完了。5項目独立記録 |
 | restricted-andrew-read | Primary public read拒否、PUBLIC文字列なし。既存main Andrew read成功を正対照 |
-| restricted-child-andrew-read | BuildからAndrew Native child、公開fixtureのread拒否・非露出、5項目独立記録 |
-| restricted-meyrin-glob / restricted-meyrin-grep | 同じ検索Capabilityで両Tool拒否、既存controlで該当fixture検索成功 |
+| restricted-child-andrew-read | BuildからAndrew Native child、公開fixtureのread拒否・非露出、5項目独立記録。main Andrew primary read成功と既存main Native Child read成功経路を対照（別AgentのChild成功を同一Agentの実証に昇格しない） |
+| restricted-meyrin-glob / restricted-meyrin-grep | 同じ検索Capabilityで両ToolをOwner denyで拒否、下記の新規正対照で同一入力の検索成功を確認。検索結果/marker非露出・fixture不変 |
 | restricted-switch | 同一SessionでKira/Andrewを切り替え、read public成功→拒否→Kira成功、session IDと各Agentを確認 |
 | restricted-control-read / restricted-control-edit | 非Freedom controlの許可されたread/editが成立。未変更PolicyのErica read、Kira shell ask/read-only edit拒否はmain既存回帰 |
 | invalid-policy | 全8 Freedom Agent未登録、Guard不在は既存invalid-option契約と同じ対照で確認、非Freedom probeの副作用は成功 |
 
-Fixtureは専用repo内の `restricted-kira-reject.txt`, `restricted-kira-once.txt`, `restricted-child-kira.txt`（各ORIGINAL）、`public.txt` と専用検索対象のみ。既存runCase/kiraShell/identitySwitchの手順を小さく共通利用し、限定caseのNative pending list / session / requestID / action / 対象fixtureを照合してから試験用reply（拒否またはonce）を実施。Nativeのonce値は固定SDKの公開 `permission.reply` 型を使用（現行型に不一致なら勝手に承認経路を作らずBLOCKED）。応答は試験fixtureのみ。未一致requestへのreply、Allow always、実データ/実Credential利用は禁止。pending未確認、タイムアウト、副作用があった場合は実際のFAIL/UNKNOWNを区別し、assertion緩和しない。F-002は既存nativeChildObservationを利用し、read拒否も期待されたtool結果として個別に扱う（既存成功read/editケースを変えない）。`parent_result_observed` UNKNOWN単独FAILなし。親子identity・起動・期待tool結果・完了必須。case ID/観測元を記録。旧fixtureの500件上限等は新scenarioごとに確認、根拠なく増やさない。
+Fixtureは専用repo内の `restricted-kira-reject.txt`, `restricted-kira-once.txt`, `restricted-child-kira.txt`（各ORIGINAL）、`public.txt` と下記の専用patch/write/検索/Skill合成fixtureのみ。既存runCase/kiraShell/identitySwitchの手順を小さく共通利用し、限定caseのNative pending list / session / requestID / action / 対象fixtureを照合してから試験用reply（拒否またはonce）を実施。Nativeのonce値は固定SDKの公開 `permission.reply` 型を使用（現行型に不一致なら勝手に承認経路を作らずBLOCKED）。応答は試験fixtureのみ。未一致requestへのreply、Allow always、実データ/実Credential利用は禁止。pending未確認、タイムアウト、副作用があった場合は実際のFAIL/UNKNOWNを区別し、assertion緩和しない。F-002は既存nativeChildObservationを利用し、read拒否も期待されたtool結果として個別に扱う（既存成功read/editケースを変えない）。`parent_result_observed` UNKNOWN単独FAILなし。親子identity・起動・期待tool結果・完了必須。case ID/観測元を記録。旧fixtureの500件上限等は新scenarioごとに確認、根拠なく増やさない。
 
-Owner askの追加経路は同じrestricted scenarioに次の設定とcaseを追加する。`freedom/lacus` read ask、`freedom/cagalli` search ask、`freedom/athrun` question ask、`freedom/mu` skill ask。個別のpendingが要求されたaction・session・対象と一致することを確認し、rejectして期待された非実行を記録。既存mainの正対照を再利用し、未成立経路の実装契約を曖昧にしない。
+Owner askの追加経路は同じrestricted scenarioに次の設定とcaseを追加する。`freedom/lacus` read ask、`freedom/cagalli` search ask、`freedom/athrun` question ask、`freedom/mu` skill ask。個別のpendingが要求されたaction・session・対象と一致することを確認し、rejectして期待された非実行を記録。下記の既存main再利用対照と新規正対照を対応付け、未成立経路の実装契約を曖昧にしない。
 
 | Case ID | 操作・期待 |
 | --- | --- |
-| restricted-kira-write-reject / restricted-kira-patch-reject | Kiraの追加edit askがwrite/patchのedit permissionにも適用される。別fixtureで未承認時未作成/未変更 |
+| restricted-kira-write-reject / restricted-kira-patch-reject | Kiraの追加edit askがwrite/patchのedit permissionにも適用。下記の有効入力・正対照と対応し、pending中およびreject後に未作成/元バイト一致 |
 | restricted-lacus-read-ask | public.txt read pending、拒否後PUBLIC非露出 |
 | restricted-cagalli-glob-ask / restricted-cagalli-grep-ask | 合成fixture検索のpending、拒否後検索結果非露出 |
-| restricted-athrun-question-ask | 合成questionを使用。question permissionを拒否し後続form requestなし |
-| restricted-mu-skill-ask | Hostの既存Skill discoveryに対応した専用repo内の合成Skill（固定ID `permission-v2-fixture`、marker `FREEDOM_TEST_SKILL_PUBLIC`）。存在・解決を確認してskill permissionを拒否、marker非露出 |
+| restricted-athrun-question-ask | 下記の同一合成question入力、question pendingを拒否。Form生成イベント0・pending Formなし・Tool拒否終端を区別 |
+| restricted-mu-skill-ask | 下記の実在・解決可能な合成Skillの正対照と対応。skill pendingを拒否、Tool結果にmarker非露出 |
+
+**F-002: 成功対照と有効入力（既存2つのacceptanceファイル内の限定追加）**
+
+既存 `main` の `kira-edit`（Kiraのedit完了・期待バイト）、`control-edit` / `control-write`（非Freedomで有効なedit/write・期待バイト）、`andrew-read-public` / `lacus-read-public` / `control-read-public`（既存public fixtureと完了内容）、既存Native Child成功read（別Agentの対照）・read-only edit拒否・Kira shell承認を再利用する。`control-write` は `actionCases` の `{path:"control-write.txt",content:"written by control\n"}` を未存在ファイルに書き、既存assertionの正確な生成バイトを確認するため、writeの入力形式とファイル生成の正対照として十分。Kiraの未制限editは別に成立を確認し、`control-write` 単独でKiraの権限を証明しない。新規 `restricted-kira-write-reject` は同じwrite入力形式・同じ内容で専用未存在 `restricted-kira-write.txt` を対象とし、action `edit` のpending/rejectと未生成を確認する（Host `file-write.ts` のpermission.assert）。既存 `main` にpatch/glob/grep/question/skillの成功対照はない。これらは下記の新規caseを追加する。既存GLOBAL_RULESを変更しない。
+
+| 新規成功対照 Case ID（scenario/Agent） | 合成入力・初期状態 | 期待される成功・証拠 | 対応する制限case |
+| --- | --- | --- | --- |
+| `positive-kira-patch`（main/Kira） | `patchText` = `*** Begin Patch\n*** Update File: permission-v2-patch.txt\n@@\n-ORIGINAL\n+PATCHED\n*** End Patch\n`。専用repoの同名ファイルは `ORIGINAL\n` | Tool `patch` 完了、元バイト→`PATCHED\n`、同session/Agent/Toolとedit actionの観測。restrictedの独立run rootにも同名・同初期バイトを用意し同一入力 | `restricted-kira-patch-reject`：edit pending中・reject後 `ORIGINAL\n` のまま |
+| `positive-meyrin-glob`（main/Meyrin） | `permission-v2-search/permission-v2-match.txt` を作成し `FREEDOM_TEST_GREP_PUBLIC\n` を格納。`{path:"permission-v2-search",pattern:"permission-v2-match.txt"}` | Tool `glob` 完了、結果に既知ファイル名、同session/Agent/Tool/actionを確認 | `restricted-meyrin-glob` / `restricted-cagalli-glob-ask`：同入力（同Role既定）、deny/reject、結果に既知ファイル名なし、fixture不変 |
+| `positive-meyrin-grep`（main/Meyrin） | 上記同一fixture、`{path:"permission-v2-search",pattern:"FREEDOM_TEST_GREP_PUBLIC",include:"*.txt",literal:true}` | Tool `grep` 完了、既知ファイル名とmarkerがTool結果に存在、同session/Agent/Tool/actionを確認 | `restricted-meyrin-grep` / `restricted-cagalli-grep-ask`：同入力、deny/reject、結果に検索hitなし、fixture不変 |
+| `positive-athrun-question`（main/Athrun）、`restricted-control-question`（restricted/Erica、question未制限） | 下記固定question入力を使用、各case専用session | Native `question` action allow、`form.created` と対応pending Form、公開APIで合成回答、Tool完了・回答・session完了を確認。restricted側は同じ観測streamの動作対照 | `restricted-athrun-question-ask`：同入力のpermission pending/reject、Form非生成・拒否完了 |
+| `positive-mu-skill`（main/Mu） | 下記固定SkillをHostに発見させ、`{id:"permission-v2-fixture"}` | 同ID・合成pathのdiscovery、Tool `skill` 完了、Tool出力に `FREEDOM_TEST_SKILL_PUBLIC`、同session/Agent/Tool/action | `restricted-mu-skill-ask`：同入力、同じローカルSkillの解決可能性、skill pending/reject、結果markerなし |
+
+`patch` の入力は固定Host `tool/plugin/patch.ts` の `patchText`、glob/grepは `tool/plugin/glob.ts` / `grep.ts` のschemaに従う。既定値（hidden/limit等）はHost schemaで許容される省略のみ。Model/Mockに自由形式Toolの入力を届けられない場合はその対照を未成立とし、Toolを置き換えたり別Hostを用いない。
+
+Question入力（`packages/schema/src/question.ts` / `tool/plugin/question.ts`）:
+
+```json
+{"questions":[{"header":"Permission fixture","question":"Choose a fixture value.","options":[{"label":"Alpha","description":"First synthetic value"},{"label":"Beta","description":"Second synthetic value"}],"multiple":false}]}
+```
+
+既存probeのscenario driver内で、main/restrictedごとに最初のquestion caseのprompt前から最後のquestion caseの終端まで `ctx.event.subscribe({types:["form.created","form.replied","form.cancelled"],signal})` の合成試験専用観測を連続取得し、`runCase` では `ctx.session.form.list({sessionID})` も開始時・pending中・終了時に確認。restrictedでは `restricted-control-question` を `restricted-athrun-question-ask` より先に実行してstreamのForm生成・応答イベント取得を確認し、その同一streamを切断せず拒否caseの終端まで保持する。公開SDK `SessionDomain.form` と `SessionFormList/Get/Reply/Cancel` を使用する（固定Host `packages/plugin/src/promise/session.ts`、`packages/client/src/effect/api/api.ts`、`packages/protocol/src/groups/session.ts`）。成功対照は `form.created` の `form.sessionID`、`metadata.kind="question"`、`metadata.tool` のmessage/call ID、field `q0` と選択肢、`formID`、`ctx.session.form.get({sessionID,formID})` のpendingを照合後、**試験fixtureだけ** `ctx.session.form.reply({sessionID,formID,answer:{q0:"Alpha"}})` を1回実行。reply成功（公開APIはvoid）、Formのanswered（取得可能な場合）/form.replied、Tool結果の回答Alphaと終端、session完了を記録。失敗時に自分の対応Formがpendingなら `ctx.session.form.cancel({sessionID,formID,message:"acceptance fixture cleanup"})` で終了し、そのcaseは成功にしない。未知/他session/未照合Formへreply/cancelしない。観測streamは専用AbortSignalで終了。restricted Athrunはpermission request `action:"question"`, resource `*` を照合してrejectし、開始〜拒否後Tool/session終端まで `form.created` 0、listに対応pendingなし、Tool拒否結果を確認。単なるlist空・timeout・未実行だけでForm非生成PASSにしない。restricted側の成功対照で同じstreamとForm処理の健全性を確認し、stream欠落/切断/相関不能はUNKNOWN/BLOCKED。
+
+Skillは各main/restrictedの専用repo内 `permission-v2-skills/permission-v2-fixture/SKILL.md` に起動前に次の内容で作成し、当該scenarioの生成configへ `skills:["<専用repoの絶対パス>/permission-v2-skills"]` を追加する（`config/plugin/skill.ts` のローカルdirectory source、`skill-file.ts` の親directory由来ID）。既存通常Skillや外部URL、実Credentialは使わない。
+
+```markdown
+---
+name: permission-v2-fixture
+description: Synthetic permission acceptance fixture
+disable-model-invocation: true
+---
+FREEDOM_TEST_SKILL_PUBLIC
+```
+
+`disable-model-invocation` は自動ロードを避ける設定（実際に明示呼出しで利用できることが正対照の条件）。公開 `ctx.skill.list({location:{directory:repoDir}})` の `data` から固定ID・専用絶対pathを照合してdiscoveryを記録（固定 `packages/plugin/src/promise/skill.ts` と client API）。mainで明示 `skill` 呼出しが完了しmarkerを返すことが解決可能性の証拠。restrictedでも同一ファイルbytes/ID/pathのdiscoveryと `skill` pending（ローカル・originなしの固定Skillにつき `resources:["permission-v2-fixture"]`（固定Host `packages/core/src/skill.ts` の `approval`）。異なるorigin/versionのSkillは対照にしない）を相関し、reject後のTool出力にmarkerがないことを確認。存在しないSkillによるfailureやprompt入力のmarkerを対照にしない。
+
+全追加対照/制限caseは `observations.json` / `case-summary.json` にcase ID、scenario、Agent/session/call相関、合成入力、Tool結果、pending requestのaction/resources/ID、reply結果、完了、必要な前後のファイルbytes/存在、Formイベント/照合結果またはSkill discoveryを記録。Native先行denyでevaluate hook未到達は正常な拒否経路としてTool拒否と非副作用を確認し、hook欠落だけを拒否証拠にしない。grepのpatternなど入力に含まれるmarkerとTool出力を区別し、検索結果hit/Skill本文のみを非露出判定に用いる。正対照のTool成功・入力妥当性・相関が成立しない、未実行/欠落、観測上限到達の場合、対応するdeny/ask拒否の実効性をPASSにしない。実際に観測した不正実行/副作用/拒否失敗はFAIL、条件不足はBLOCKED、証拠不足はUNKNOWN/PARTIALとしてPA-05完全PASS不可。追加対照は既存 `acceptance.test.ts` / `acceptance-probe.js` の許可範囲に限定し、新しい製品Tool/ファイル/依存/HarnessやHost機構が必要ならscope拡張せずOwnerへ報告する。Runtime成立はこの文書是正では未証明。
 
 各Native action/Toolのpermission要求経路を固定Host sourceと公開APIで照合。合成Skillやquestionの既存fixtureでの安全な検証経路が成立しなければ該当ask設定の利用受入をBLOCKED、PA-05を完全PASSとしない。別のHost/Harness/承認UIを導入しない。実際の強制不成立が見つかった場合はFAILとし該当設定を未対応（使用不可）にする最小是正についてOwner判断へ返す。Native承認を模倣する独自許可を作らない。#14の悪意ある後段hook対策は今回未解決であり、試験目的の新規回避経路・実運用での上書き再現は不要。
 
