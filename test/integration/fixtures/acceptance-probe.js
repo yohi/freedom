@@ -20,7 +20,7 @@ import { Plugin } from "@opencode/plugin"
 import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { makeProbeTool } from "./probe-tool.js"
+import { registerProbeTools } from "./probe-tool.js"
 
 const FREEDOM_IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica"]
 const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun", "mu", "erica"]
@@ -181,14 +181,10 @@ export default Plugin.define({
       }
     })
 
-    await ctx.tool.transform((editor) => {
-      const probeTool = (name, toolOptions) => makeProbeTool({
-        name, toolOptions, obs, now, markerDir, fs, path,
-        descriptionPrefix: "Acceptance", outputPrefix: "ACC_PROBE_BODY_RAN",
-      })
-      editor.add(probeTool("acc_probe_direct", { codemode: false }))
-      editor.add(probeTool("acc_probe_cm"))
-      editor.add(probeTool("acc_probe_witness"))
+    await registerProbeTools(ctx, {
+      obs, now, markerDir, fs, path,
+      descriptionPrefix: "Acceptance", outputPrefix: "ACC_PROBE_BODY_RAN",
+      names: ["acc_probe_direct", "acc_probe_cm", "acc_probe_witness"],
     })
 
     await ctx.tool.hook("execute.before", async (event) => {

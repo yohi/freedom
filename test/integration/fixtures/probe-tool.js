@@ -26,3 +26,13 @@ export const makeProbeTool = ({
     return { content: `${outputPrefix} ${name} ${marker}` }
   },
 })
+
+export const registerProbeTools = async (ctx, options) => {
+  await ctx.tool.transform((editor) => {
+    const probeTool = (name, toolOptions) => makeProbeTool({ ...options, name, toolOptions })
+    const { names } = options
+    editor.add(probeTool(names[0], { codemode: false }))
+    editor.add(probeTool(names[1]))
+    editor.add(probeTool(names[2]))
+  })
+}

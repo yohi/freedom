@@ -20,7 +20,7 @@
 import { Plugin } from "@opencode/plugin"
 import fs from "node:fs"
 import path from "node:path"
-import { makeProbeTool } from "./probe-tool.js"
+import { registerProbeTools } from "./probe-tool.js"
 
 const PROBE_TOOLS = ["g1_probe_direct", "g1_probe_cm"]
 const MUTATING = ["write", "edit", "patch"]
@@ -81,14 +81,10 @@ export default Plugin.define({
       }
     })
 
-    await ctx.tool.transform((editor) => {
-      const probeTool = (name, toolOptions) => makeProbeTool({
-        name, toolOptions, obs, now, markerDir, fs, path,
-        descriptionPrefix: "G1", outputPrefix: "G1_PROBE_BODY_RAN",
-      })
-      editor.add(probeTool("g1_probe_direct", { codemode: false }))
-      editor.add(probeTool("g1_probe_cm"))
-      editor.add(probeTool("g1_probe_witness"))
+    await registerProbeTools(ctx, {
+      obs, now, markerDir, fs, path,
+      descriptionPrefix: "G1", outputPrefix: "G1_PROBE_BODY_RAN",
+      names: ["g1_probe_direct", "g1_probe_cm", "g1_probe_witness"],
     })
 
     await ctx.tool.hook("execute.before", async (event) => {
