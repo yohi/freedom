@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { blockers, preflight, REQUIRED_BUN } from "../integration/v3-preflight.js";
 
@@ -15,5 +18,18 @@ describe("v3 runtime preflight", () => {
   });
   it("network isolation is only trusted when declared", () => {
     expect(preflight(undefined, { FREEDOM_NETWORK_ISOLATED: "1" }).find((c) => c.id === "network.isolation")!.status).toBe("PASS");
+  });
+  it("checks the explicitly supplied absolute Bun executable", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freedom-bun-preflight-"));
+    const bun = path.join(dir, "bun");
+    try {
+      fs.writeFileSync(bun, "#!/bin/sh\nprintf '1.4.5\\n'\n", { mode: 0o700 });
+      fs.chmodSync(bun, 0o700);
+      const check = preflight(undefined, { FREEDOM_BUN_BIN: bun }).find((c) => c.id === "toolchain.bun")!;
+      expect(check.status).toBe("PASS");
+      expect(check.detail).toContain("1.4.5");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -25,7 +25,10 @@ const sh = (cmd: string, args: string[]): string => {
 
 export function preflight(dir: string = os.tmpdir(), env: NodeJS.ProcessEnv = process.env): PreflightCheck[] {
   const checks: PreflightCheck[] = [];
-  const bun = sh("bun", ["--version"]);
+  const bunCommand = env.FREEDOM_BUN_BIN;
+  const bun = bunCommand === undefined
+    ? sh("bun", ["--version"])
+    : path.isAbsolute(bunCommand) ? sh(bunCommand, ["--version"]) : "";
   // With a prebuilt tarball (FREEDOM_PACKED_TARBALL) no test step invokes Bun, so the Bun identity does not apply; this is
   // reported as such and never as a PASS of the Bun requirement.
   const bunNotUsed = env.FREEDOM_PACKED_TARBALL !== undefined && env.FREEDOM_BUN_NOT_USED === "1";

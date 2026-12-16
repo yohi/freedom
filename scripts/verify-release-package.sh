@@ -4,7 +4,7 @@ set -euo pipefail
 bun run test
 bun run typecheck
 bun run build
-FREEDOM_INTEGRATION=1 bun run test:integration
+bash scripts/run-isolated-integration.sh
 node --input-type=module <<'NODE'
 import fs from 'node:fs';
 const p = JSON.parse(fs.readFileSync('package.json'));

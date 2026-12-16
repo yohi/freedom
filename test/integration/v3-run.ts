@@ -22,6 +22,8 @@ const sh = (file: string, args: string[]): string =>
   execFileSync("/bin/sh", [file, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const runner = (...args: string[]) => sh(path.join(harness, "runner.sh"), args);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const bunExecutable = process.env.FREEDOM_BUN_BIN ?? "bun";
+const tarExecutable = "/usr/bin/tar";
 
 export interface V3Step { tool: string; args: Record<string, unknown> }
 export interface V3Case { id: string; agent: string; steps: V3Step[]; switchTo?: string; asChild?: boolean; children?: boolean; pending?: { marker: string }; waitMs?: number }
@@ -72,9 +74,9 @@ export function packFreedom(parent: string): string {
     packed = process.env.FREEDOM_PACKED_TARBALL;
     return packed;
   }
-  execFileSync("bun", ["run", "build"], { cwd: repo, stdio: "pipe" });
+  execFileSync(bunExecutable, ["run", "build"], { cwd: repo, stdio: "pipe" });
   const dir = fs.mkdtempSync(path.join(parent, "freedom-pack-"));
-  execFileSync("bun", ["pm", "pack", "--destination", dir], { cwd: repo, stdio: "pipe" });
+  execFileSync(bunExecutable, ["pm", "pack", "--destination", dir], { cwd: repo, stdio: "pipe" });
   const tgz = fs.readdirSync(dir).filter((f) => f.endsWith(".tgz"));
   if (tgz.length !== 1) throw new Error(`expected one tarball in ${dir}`);
   packed = path.join(dir, tgz[0]!);
@@ -111,7 +113,7 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
     if (o.freedom !== null) {
       const parent = path.join(root, "pkg");
       fs.mkdirSync(parent);
-      execFileSync("tar", ["-xzf", tarball, "-C", parent], { stdio: "pipe" });
+      execFileSync(tarExecutable, ["-xzf", tarball, "-C", parent], { stdio: "pipe" });
       pkgDir = path.join(parent, "package");
     }
 
