@@ -175,13 +175,7 @@ function depthOf(name: string, profiles: ReadonlyMap<string, ProfileDef>, visiti
   return depth;
 }
 
-export function parsePolicyDocument(raw: unknown): Parsed<PolicyDocument> {
-  const top = plainEntries(raw);
-  if (top === undefined) return fail("must be a plain object");
-  const map = new Map(top);
-  for (const key of map.keys()) if (!["version", "profiles", "default", "agents", "observe"].includes(key)) return fail("unsupported key");
-  if (map.get("version") !== 3) return fail("version must be 3");
-
+function parseProfiles(map: ReadonlyMap<string, unknown>): Parsed<Map<string, ProfileDef>> {
   const profiles = new Map<string, ProfileDef>();
   if (map.has("profiles")) {
     const list = plainEntries(map.get("profiles"));
@@ -194,22 +188,35 @@ export function parsePolicyDocument(raw: unknown): Parsed<PolicyDocument> {
       profiles.set(name, p.value);
     }
   }
-  const exists = (n: string): boolean => profiles.has(n) || BUILTIN_PROFILES.has(n);
-  for (const def of profiles.values()) if (!def.extends.every(exists)) return fail("extends references an unknown profile");
+  return { ok: true, value: profiles };
+}
+
+function validateProfileInheritance(profiles: ReadonlyMap<string, ProfileDef>): string | undefined {
+  const exists = (name: string): boolean => profiles.has(name) || BUILTIN_PROFILES.has(name);
+  for (const def of profiles.values()) {
+    if (!def.extends.every(exists)) return "extends references an unknown profile";
+  }
   const memo = new Map<string, number>();
   for (const name of profiles.keys()) {
     const d = depthOf(name, profiles, new Set(), memo);
-    if (d === undefined) return fail("extends contains a cycle");
-    if (d > MAX_EXTENDS_DEPTH) return fail("extends is nested too deeply");
+    if (d === undefined) return "extends contains a cycle";
+    if (d > MAX_EXTENDS_DEPTH) return "extends is nested too deeply";
   }
+  return undefined;
+}
 
-  let def: string | undefined;
+function parseDefault(map: ReadonlyMap<string, unknown>, profiles: ReadonlyMap<string, ProfileDef>): Parsed<string | undefined> {
+  const exists = (name: string): boolean => profiles.has(name) || BUILTIN_PROFILES.has(name);
   if (map.has("default")) {
-    const d = map.get("default");
-    if (typeof d !== "string" || !exists(d)) return fail("default must name an existing profile");
-    def = d;
+    const value = map.get("default");
+    if (typeof value !== "string" || !exists(value)) return fail("default must name an existing profile");
+    return { ok: true, value };
   }
+  return { ok: true, value: undefined };
+}
 
+function parseAgents(map: ReadonlyMap<string, unknown>, profiles: ReadonlyMap<string, ProfileDef>): Parsed<Map<string, AgentOverride>> {
+  const exists = (name: string): boolean => profiles.has(name) || BUILTIN_PROFILES.has(name);
   const known = new Set<string>(AGENT_SPECS.map((s) => s.id));
   const agents = new Map<string, AgentOverride>();
   if (map.has("agents")) {
@@ -223,13 +230,37 @@ export function parsePolicyDocument(raw: unknown): Parsed<PolicyDocument> {
       agents.set(id, a.value);
     }
   }
+  return { ok: true, value: agents };
+}
 
+export function parsePolicyDocument(raw: unknown): Parsed<PolicyDocument> {
+  const top = plainEntries(raw);
+  if (top === undefined) return fail("must be a plain object");
+  const map = new Map(top);
+  for (const key of map.keys()) {
+    if (!["version", "profiles", "default", "agents", "observe"].includes(key)) return fail("unsupported key");
+  }
+  if (map.get("version") !== 3) return fail("version must be 3");
+
+  const parsedProfiles = parseProfiles(map);
+  if (!parsedProfiles.ok) return parsedProfiles;
+  const profiles = parsedProfiles.value;
+  const inheritanceError = validateProfileInheritance(profiles);
+  if (inheritanceError !== undefined) return fail(inheritanceError);
+
+  const parsedDefault = parseDefault(map, profiles);
+  if (!parsedDefault.ok) return parsedDefault;
+  const parsedAgents = parseAgents(map, profiles);
+  if (!parsedAgents.ok) return parsedAgents;
   let observe = false;
   if (map.has("observe")) {
     if (typeof map.get("observe") !== "boolean") return fail("observe must be a boolean");
     observe = map.get("observe") as boolean;
   }
-  return { ok: true, value: { profiles, default: def, agents, observe } };
+  return {
+    ok: true,
+    value: { profiles, default: parsedDefault.value, agents: parsedAgents.value, observe },
+  };
 }
 
 export function parsePolicyV3(raw: unknown): { ok: true; policy: ResolvedPolicy } | { ok: false; error: string } {

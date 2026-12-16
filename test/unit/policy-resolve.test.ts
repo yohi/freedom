@@ -134,3 +134,30 @@ describe("resolution", () => {
     for (const spec of AGENT_SPECS) expect(eff(p.agents[spec.id]!.rules, "freedom_prepare_session")).toEqual(["deny"]);
   });
 });
+
+describe("policy document validation order", () => {
+  it.each([
+    {
+      name: "parses profiles before checking default",
+      raw: { version: 3, profiles: { invalid: { unsupported: true } }, default: "missing" },
+      error: "invalid policy: a profile contains an unsupported key or is not a plain object",
+    },
+    {
+      name: "checks profile inheritance before default",
+      raw: { version: 3, profiles: { child: { extends: ["missing"] } }, default: "missing" },
+      error: "invalid policy: extends references an unknown profile",
+    },
+    {
+      name: "checks default before agent entries",
+      raw: { version: 3, default: "missing", agents: { "freedom/unknown": {} } },
+      error: "invalid policy: default must name an existing profile",
+    },
+    {
+      name: "checks agent entries before observe",
+      raw: { version: 3, agents: { "freedom/unknown": {} }, observe: "yes" },
+      error: "invalid policy: unsupported agent",
+    },
+  ])("$name", ({ raw, error }) => {
+    expect(parsePolicyV3(raw)).toEqual({ ok: false, error });
+  });
+});

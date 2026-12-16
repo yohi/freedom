@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { rulesFor } from "../../src/guard/matrix.js";
-import { actionMatches, isEffect, type Effect, mostPermissive, rankOf, reachableEffects, strictest, wildcardMatch } from "../../src/policy/match.js";
+import { actionMatches, isEffect, type Effect, type Rule, mostPermissive, rankOf, reachableEffects, strictest, wildcardMatch } from "../../src/policy/match.js";
 import { hostWildcardMatch } from "./support/host-wildcard.js";
 
 const set = (...e: Effect[]) => new Set<Effect>(e);
@@ -9,46 +9,47 @@ describe("reachableEffects", () => {
   it("read-only cannot reach edit", () => expect(reachableEffects(rulesFor("read-only"), "edit")).toEqual(set("deny")));
   it("implementer read reaches allow and ask (.env)", () => expect(reachableEffects(rulesFor("implementer"), "read")).toEqual(set("allow", "ask")));
   it("no rules means ask", () => expect(reachableEffects([], "x")).toEqual(set("ask")));
-  it("a later total rule replaces the set", () =>
-    expect(
-      reachableEffects(
-        [
-          { action: "*", resource: "*", effect: "deny" },
-          { action: "nexus_*", resource: "*", effect: "allow" },
-        ],
-        "nexus_search",
-      ),
-    ).toEqual(set("allow")));
-  it("a partial resource rule adds to the set", () =>
-    expect(
-      reachableEffects(
-        [
-          { action: "read", resource: "*", effect: "deny" },
-          { action: "read", resource: "src/*", effect: "allow" },
-        ],
-        "read",
-      ),
-    ).toEqual(set("deny", "allow")));
-  it("a later `* *` allow replaces a prior deny", () =>
-    expect(
-      reachableEffects(
-        [
-          { action: "read", resource: "*", effect: "deny" },
-          { action: "read", resource: "* *", effect: "allow" },
-        ],
-        "read",
-      ),
-    ).toEqual(set("allow")));
-  it("a `project *` allow adds an effect without replacing the prior deny", () =>
-    expect(
-      reachableEffects(
-        [
-          { action: "read", resource: "*", effect: "deny" },
-          { action: "read", resource: "project *", effect: "allow" },
-        ],
-        "read",
-      ),
-    ).toEqual(set("deny", "allow")));
+  const ruleCases: { name: string; rules: readonly Rule[]; action: string; expected: Effect[] }[] = [
+    {
+      name: "a later total rule replaces the set",
+      rules: [
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "nexus_*", resource: "*", effect: "allow" },
+      ],
+      action: "nexus_search",
+      expected: ["allow"],
+    },
+    {
+      name: "a partial resource rule adds to the set",
+      rules: [
+        { action: "read", resource: "*", effect: "deny" },
+        { action: "read", resource: "src/*", effect: "allow" },
+      ],
+      action: "read",
+      expected: ["deny", "allow"],
+    },
+    {
+      name: "a later `* *` allow replaces a prior deny",
+      rules: [
+        { action: "read", resource: "*", effect: "deny" },
+        { action: "read", resource: "* *", effect: "allow" },
+      ],
+      action: "read",
+      expected: ["allow"],
+    },
+    {
+      name: "a `project *` allow adds an effect without replacing the prior deny",
+      rules: [
+        { action: "read", resource: "*", effect: "deny" },
+        { action: "read", resource: "project *", effect: "allow" },
+      ],
+      action: "read",
+      expected: ["deny", "allow"],
+    },
+  ];
+  for (const { name, rules, action, expected } of ruleCases) {
+    it(name, () => expect(reachableEffects(rules, action)).toEqual(set(...expected)));
+  }
 });
 
 describe("actionMatches", () => {
