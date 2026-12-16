@@ -22,16 +22,24 @@ ip -o link show lo | grep -q '<[^>]*UP' || {
   printf 'Runtime loopback interface is not up\n' >&2
   exit 1
 }
-[[ -z "$(ip route show)" ]] || {
-  printf 'Unexpected Runtime IPv4 routes\n' >&2
-  ip route show >&2
+if ipv4_routes="$(ip route show)"; then
+  [[ -z "$ipv4_routes" ]] || {
+    printf 'Unexpected Runtime IPv4 routes:\n%s\n' "$ipv4_routes" >&2
+    exit 1
+  }
+else
+  printf 'Could not inspect Runtime IPv4 routes\n' >&2
   exit 1
-}
-[[ -z "$(ip -6 route show)" ]] || {
-  printf 'Unexpected Runtime IPv6 routes\n' >&2
-  ip -6 route show >&2
+fi
+if ipv6_routes="$(ip -6 route show)"; then
+  [[ -z "$ipv6_routes" ]] || {
+    printf 'Unexpected Runtime IPv6 routes:\n%s\n' "$ipv6_routes" >&2
+    exit 1
+  }
+else
+  printf 'Could not inspect Runtime IPv6 routes\n' >&2
   exit 1
-}
+fi
 ! ip route get 198.51.100.1 >/dev/null 2>&1 || {
   printf 'Runtime has an external IPv4 route\n' >&2
   exit 1

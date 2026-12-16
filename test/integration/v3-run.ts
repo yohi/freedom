@@ -71,8 +71,9 @@ export function teardownOutcome(
   keepRunRoot: boolean,
   runFailure?: CleanupFailure,
   stopFailure?: CleanupFailure,
+  evidenceCopied = true,
 ): { removeRoot: boolean; failure: CleanupFailure | undefined } {
-  return { removeRoot: stopped && !keepRunRoot, failure: runFailure ?? stopFailure };
+  return { removeRoot: stopped && !keepRunRoot && evidenceCopied, failure: runFailure ?? stopFailure };
 }
 
 let packed = "";
@@ -110,6 +111,7 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
   let result: V3Run | undefined;
   let runFailure: CleanupFailure | undefined;
   let stopFailure: CleanupFailure | undefined;
+  let evidenceCopied = true;
   try {
     const host = sh(path.join(harness, "fetch-host.sh"), [path.join(root, "host")]);
     fs.writeFileSync(path.join(dir, "host-version.txt"), `${runner("exec", root, host, "--version")}\n`);
@@ -202,8 +204,6 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
     fs.writeFileSync(path.join(dir, "stop.txt"), runner("stop", root));
     stopped = true;
     completed.stopped = true;
-    for (const f of ["server.log", "mock.log", "web.log"]) if (fs.existsSync(path.join(root, f))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
-    for (const f of [outFile, eventsFile, denyFile, path.join(root, "fixture-calls.jsonl")]) if (fs.existsSync(f)) fs.copyFileSync(f, path.join(dir, path.basename(f)));
     // Keep the result until teardown has completed so failures can be reported after `finally`.
     result = completed;
   } catch (e) {
@@ -218,16 +218,29 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
         stopFailure = { error: e };
       }
     }
-    for (const f of ["server.log", "mock.log", "web.log"]) {
+    for (const file of [
+      "server.log",
+      "mock.log",
+      "web.log",
+      "v3-observations.json",
+      "v3-gates.jsonl",
+      "v3-deny.jsonl",
+      "fixture-calls.jsonl",
+    ]) {
       try {
-        if (fs.existsSync(path.join(root, f)) && !fs.existsSync(path.join(dir, f))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
-      } catch {
-        // best effort: a failed run keeps whatever logs could be copied
+        const source = path.join(root, file);
+        if (fs.existsSync(source)) fs.copyFileSync(source, path.join(dir, file));
+      } catch (e) {
+        evidenceCopied = false;
+        log(`EVIDENCE COPY FAILED (${file}): ${e instanceof Error ? e.message : String(e)}`);
       }
     }
   }
-  const outcome = teardownOutcome(stopped, process.env.FREEDOM_KEEP_RUN_ROOT === "1", runFailure, stopFailure);
-  // Evidence was copied out; only a successfully stopped, marked run root is ever removed.
+  if (!evidenceCopied && runFailure === undefined) {
+    runFailure = { error: new Error(`${name}: failed to copy run evidence; root retained`) };
+  }
+  const outcome = teardownOutcome(stopped, process.env.FREEDOM_KEEP_RUN_ROOT === "1", runFailure, stopFailure, evidenceCopied);
+  // A stopped, marked run root is removed only when its evidence was copied successfully.
   if (outcome.removeRoot && fs.existsSync(path.join(root, ".freedom-run"))) {
     try {
       fs.rmSync(root, { recursive: true, force: true });

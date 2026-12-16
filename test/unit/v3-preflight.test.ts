@@ -32,4 +32,29 @@ describe("v3 runtime preflight", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+  it("does not treat an empty packed-tarball path as a prebuilt tarball", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freedom-bun-empty-tarball-"));
+    const bun = path.join(dir, "bun");
+    try {
+      fs.writeFileSync(bun, "#!/bin/sh\nprintf '1.4.4\\n'\n", { mode: 0o700 });
+      fs.chmodSync(bun, 0o700);
+      const check = preflight(undefined, {
+        FREEDOM_BUN_BIN: bun,
+        FREEDOM_PACKED_TARBALL: "",
+        FREEDOM_BUN_NOT_USED: "1",
+      }).find((c) => c.id === "toolchain.bun")!;
+      expect(check.status).toBe("BLOCKED");
+      expect(check.detail).toContain("found 1.4.4");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("allows Bun to be omitted for a non-empty prebuilt tarball", () => {
+    const check = preflight(undefined, {
+      FREEDOM_PACKED_TARBALL: "/tmp/freedom.tgz",
+      FREEDOM_BUN_NOT_USED: "1",
+    }).find((c) => c.id === "toolchain.bun")!;
+    expect(check.status).toBe("PASS");
+    expect(check.detail).toContain("NOT USED");
+  });
 });

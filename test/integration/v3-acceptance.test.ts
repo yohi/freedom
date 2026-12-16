@@ -136,7 +136,7 @@ describe.skipIf(!ENABLED)("v3 acceptance AC-01..AC-09", () => {
     });
     expectOutcome(run, "control", "fixture_echo", "SUCCEEDED");
     expectOutcome(run, "mismatch", "fixture_v3_echo", "ERRORED");
-    expect(run.mcpCalls.filter((c) => c.tool === "echo" && c.text === "ac06-v3"), "mismatched server was never called").toHaveLength(0);
+    expect(run.mcpCalls.filter((c) => c.tool === "echo" && (c.args as { text?: string } | undefined)?.text === "ac06-v3"), "mismatched server was never called").toHaveLength(0);
     expect(logHas(run, "MCP_IDENTITY_MISMATCH"), "MCP_IDENTITY_MISMATCH logged").toBe(true);
 
     // S-01/§6.2 collision table: server `a` (tool b_c) and `a_b` (tool c) both flatten to the action a_b_c. The expected

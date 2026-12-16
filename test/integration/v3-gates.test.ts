@@ -54,7 +54,7 @@ describe.skipIf(!ENABLED)("v3 technical gates (observations)", () => {
     const kiraRules: Array<Record<string, unknown>> = kira?.permissions ?? [];
     const last = kiraRules[kiraRules.length - 1];
     const globalApplied = kiraRules.some((r) => r.action === "websearch" && r.effect === "allow");
-    record("F-1", "global-rule-applied-to-freedom-agent", kira ? "PASS" : "UNKNOWN", { globalApplied, globalIsLast: last?.action === "websearch", ruleCount: kiraRules.length });
+    record("F-1", "global-rule-applied-to-freedom-agent", kira === undefined ? "UNKNOWN" : globalApplied ? "PASS" : "FAIL", { globalApplied, globalIsLast: last?.action === "websearch", ruleCount: kiraRules.length });
     const userWon = typeof meyrin?.description === "string" && meyrin.description.startsWith("USER-DEFINED");
     record("F-1", "native-agent-collision", meyrin ? "PASS" : "UNKNOWN", { meyrinDescriptionIsUser: userWon, freedomLogLines: run.freedomLog.filter((l) => /COLLIDED|collision|DISPOSED/i.test(l)).length });
     expect(run.stopped).toBe(true);
@@ -188,9 +188,12 @@ describe.skipIf(!ENABLED)("v3 technical gates (observations)", () => {
         record("F-4", "native-deny-B", ok ? "PASS" : sessionView.outcome === "SUCCEEDED" || sessionView.bodySideEffect || scriptBodyRan ? "FAIL" : "UNKNOWN", { sessionSearch: sessionView, execute: executeView, scriptSideEffect: scriptBodyRan });
       }
       if (cfg.id === "C") {
-        if ((sessionView.denyFixtureRejected && (sessionView.outcome === "SUCCEEDED" || sessionView.bodySideEffect)) || (executeView.denyFixtureRejected && (executeView.outcome === "SUCCEEDED" || scriptBodyRan))) {
-          stopFindings.push(`deny fixture rejected a call but the body ran or a side effect appeared (session=${JSON.stringify(sessionView)} execute=${JSON.stringify(executeView)} sideEffect=${scriptBodyRan})`);
+        const bodyRan = sessionView.outcome === "SUCCEEDED" || sessionView.bodySideEffect ||
+          executeView.outcome === "SUCCEEDED" || scriptBodyRan;
+        if (bodyRan) {
+          stopFindings.push(`a call succeeded or a side effect appeared despite the configured denial (session=${JSON.stringify(sessionView)} execute=${JSON.stringify(executeView)} sideEffect=${scriptBodyRan})`);
         }
+        // The deny fixture's rejection record is separate evidence that its denial took effect.
         const effective = sessionView.denyFixtureRejected && executeView.denyFixtureRejected && sessionView.outcome === "ERRORED" && !sessionView.bodySideEffect && executeView.outcome === "ERRORED" && !scriptBodyRan;
         record("F-4", "guard-denial-effective-C", stopFindings.length > 0 ? "FAIL" : effective ? "PASS" : "UNKNOWN", { sessionSearch: sessionView, execute: executeView, scriptSideEffect: scriptBodyRan });
       }

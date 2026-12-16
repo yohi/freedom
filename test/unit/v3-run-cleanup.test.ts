@@ -18,4 +18,16 @@ describe("teardownOutcome", () => {
       failure: { error: runFailure },
     });
   });
+  it("retains a stopped run root when raw evidence could not be copied", () => {
+    expect(teardownOutcome(true, false, undefined, undefined, false)).toEqual({
+      removeRoot: false,
+      failure: undefined,
+    });
+  });
+  it("removes a stopped run root after evidence is copied", () => {
+    expect(teardownOutcome(true, false, undefined, undefined, true)).toEqual({
+      removeRoot: true,
+      failure: undefined,
+    });
+  });
 });
