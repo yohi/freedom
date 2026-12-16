@@ -1095,19 +1095,24 @@ describe("v3 policy projection and integrity share one snapshot", () => {
     const parsed = parsePolicyOptions({ policy: { version: 3, profiles: { n: { extends: ["freedom:none"], rules: [{ action: "read", resource: "*", effect: "allow" }] } }, default: "n" } });
     if (!parsed.ok) throw new Error(parsed.error);
     const policy = parsed.policy;
-    const script: AgentScript = (id) => {
-      const s = AGENT_SPECS.find((x) => x.id === id)!;
-      const info = freedomInfo(s);
-      info.permissions = policy.agents[id]!.rules.map((r) => ({ ...r }));
+    const projected = new Map<string, Info>();
+    const script: AgentScript = (id, fake) => {
+      const ed = makeEditor();
+      const registration = fake.registrationFor(id);
+      if (registration === undefined) return new Error(`no registration for ${id}`);
+      registration.cb(ed.editor);
+      const info = ed.agents.get(id);
+      if (info === undefined) return new Error(`callback did not project ${id}`);
+      projected.set(id, info);
       return info;
     };
     const fake = new Fake(script);
     const registry = new AgentRegistry(createNativePort(fake.ctx()), undefined, policy);
     await registry.register();
-    const ed = makeEditor([]);
-    fake.registrationFor(kira.id)!.cb(ed.editor);
-    expect(ed.agents.get(kira.id)!.permissions).toEqual([...policy.agents[kira.id]!.rules]);
     await registry.recheck();
-    for (const s of AGENT_SPECS) expect(await registry.status(s.id)).toMatchObject({ state: "VERIFIED" });
+    for (const s of AGENT_SPECS) {
+      expect(projected.get(s.id)?.permissions, s.id).toEqual([...policy.agents[s.id]!.rules]);
+      expect(await registry.status(s.id)).toMatchObject({ state: "VERIFIED" });
+    }
   });
 });

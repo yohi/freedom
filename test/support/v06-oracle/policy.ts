@@ -2,8 +2,8 @@
 import type { AgentSpec } from "../../../src/agents/catalog.js";
 import { AGENT_SPECS } from "../../../src/agents/catalog.js";
 import { CAPABILITIES, invariantFor, isEffect, isRestrictableCapabilityID, rankOf, type CapabilityID, type Effect } from "./capabilities.js";
-import { isFetchPrefix, MAX_FETCH_PREFIXES, nativeFetchRules } from "../../../src/guard/fetch-url.js";
-import { rulesFor, type Rule } from "../../../src/guard/matrix.js";
+import { isFetchPrefix, MAX_FETCH_PREFIXES, nativeFetchRules } from "./fetch-url.js";
+import { rulesFor, type Rule } from "./matrix.js";
 
 type AgentID = AgentSpec["id"];
 
