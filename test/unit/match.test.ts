@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import { rulesFor } from "../../src/guard/matrix.js";
+import { actionMatches, isEffect, type Effect, mostPermissive, rankOf, reachableEffects, strictest, wildcardMatch } from "../../src/policy/match.js";
+import { hostWildcardMatch } from "./support/host-wildcard.js";
+
+const set = (...e: Effect[]) => new Set<Effect>(e);
+
+describe("reachableEffects", () => {
+  it("read-only cannot reach edit", () => expect(reachableEffects(rulesFor("read-only"), "edit")).toEqual(set("deny")));
+  it("implementer read reaches allow and ask (.env)", () => expect(reachableEffects(rulesFor("implementer"), "read")).toEqual(set("allow", "ask")));
+  it("no rules means ask", () => expect(reachableEffects([], "x")).toEqual(set("ask")));
+  it("a later total rule replaces the set", () =>
+    expect(
+      reachableEffects(
+        [
+          { action: "*", resource: "*", effect: "deny" },
+          { action: "nexus_*", resource: "*", effect: "allow" },
+        ],
+        "nexus_search",
+      ),
+    ).toEqual(set("allow")));
+  it("a partial resource rule adds to the set", () =>
+    expect(
+      reachableEffects(
+        [
+          { action: "read", resource: "*", effect: "deny" },
+          { action: "read", resource: "src/*", effect: "allow" },
+        ],
+        "read",
+      ),
+    ).toEqual(set("deny", "allow")));
+});
+
+describe("actionMatches", () => {
+  it("a wildcard rule never matches the explicit action artifact_publish", () =>
+    expect(actionMatches({ action: "*", resource: "*", effect: "allow" }, "artifact_publish")).toBe(false));
+  it("an exact rule matches the explicit action", () =>
+    expect(actionMatches({ action: "artifact_publish", resource: "*", effect: "allow" }, "artifact_publish")).toBe(true));
+  it("globs match", () => expect(actionMatches({ action: "a_*", resource: "*", effect: "deny" }, "a_b_c")).toBe(true));
+});
+
+describe("effect helpers", () => {
+  it("orders effects", () => {
+    expect(mostPermissive(set("deny", "ask"))).toBe("ask");
+    expect(mostPermissive(set("deny", "allow"))).toBe("allow");
+    expect(strictest(set("allow", "ask"))).toBe("ask");
+    expect(strictest(set("allow", "deny"))).toBe("deny");
+    expect(rankOf("allow")).toBeLessThan(rankOf("deny"));
+    expect(isEffect("Allow")).toBe(false);
+    expect(isEffect("ask")).toBe(true);
+  });
+});
+
+describe("wildcardMatch mirrors the host", () => {
+  const inputs = ["a", "a b", "a b c", "", "x/y", "a.b", "https://e.com/a/..", "read"];
+  const patterns = ["*", "a", "a *", "a*", "?", "a.b", "*/..", "https://e.com/*", "re?d", "git *"];
+  for (const i of inputs) for (const p of patterns)
+    it(`${JSON.stringify(i)} ~ ${JSON.stringify(p)}`, () => expect(wildcardMatch(i, p, false)).toBe(hostWildcardMatch(i, p, false)));
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FREEDOM_CODES, FreedomError } from "../../src/errors.js";
-import { DEFAULT_PERMISSION_POLICY } from "../../src/guard/policy.js";
+import { DEFAULT_RESOLVED_POLICY as DEFAULT_PERMISSION_POLICY } from "../../src/policy/legacy.js";
 import { parseOptions, type FsPort } from "../../src/options.js";
 
 const identityFs: FsPort = { realpath: (p) => p, isDirectory: () => true };
@@ -9,14 +9,14 @@ describe("parseOptions", () => {
   it("accepts empty object", () => {
     expect(parseOptions({}, identityFs)).toEqual({
       ok: true,
-      options: { allowedDirectories: [], permissions: DEFAULT_PERMISSION_POLICY },
+      options: { allowedDirectories: [], policy: DEFAULT_PERMISSION_POLICY },
       warnings: [],
     });
   });
   it("accepts undefined", () => {
     expect(parseOptions(undefined, identityFs)).toEqual({
       ok: true,
-      options: { allowedDirectories: [], permissions: DEFAULT_PERMISSION_POLICY },
+      options: { allowedDirectories: [], policy: DEFAULT_PERMISSION_POLICY },
       warnings: [],
     });
   });
@@ -45,7 +45,7 @@ describe("parseOptions", () => {
       isDirectory: () => true,
     };
     const r = parseOptions({ allowedDirectories: ["/a/link"] }, fs);
-    expect(r).toEqual({ ok: true, options: { allowedDirectories: ["/a/target"], permissions: DEFAULT_PERMISSION_POLICY }, warnings: [] });
+    expect(r).toEqual({ ok: true, options: { allowedDirectories: ["/a/target"], policy: DEFAULT_PERMISSION_POLICY }, warnings: [] });
   });
 });
 
@@ -72,7 +72,7 @@ describe("FreedomError", () => {
 describe("parseOptions permissions", () => {
   it("defaults permissions", () => {
     const r = parseOptions({}, identityFs);
-    expect(r.ok && r.options.permissions).toBe(DEFAULT_PERMISSION_POLICY);
+    expect(r.ok && r.options.policy).toBe(DEFAULT_PERMISSION_POLICY);
   });
   it("parses permissions alongside allowedDirectories", () => {
     const r = parseOptions(
@@ -82,13 +82,13 @@ describe("parseOptions permissions", () => {
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.options.allowedDirectories).toEqual(["/a"]);
-      expect(r.options.permissions.observe).toBe(true);
-      expect(r.options.permissions.agents["freedom/kira"]).toEqual({ "filesystem.edit": "ask" });
+      expect(r.options.policy.observe).toBe(true);
+      expect(r.options.policy.agents["freedom/kira"]!.rules.at(-1)).toEqual({ action: "edit", resource: "*", effect: "ask" });
     }
   });
   it("permissions without allowedDirectories is kept", () => {
     const r = parseOptions({ permissions: { observe: true } }, identityFs);
-    expect(r.ok && r.options.permissions.observe).toBe(true);
+    expect(r.ok && r.options.policy.observe).toBe(true);
   });
   it("invalid permissions fail even with valid allowedDirectories", () => {
     const r = parseOptions(
@@ -112,10 +112,36 @@ describe("parseOptions research.fetch enable", () => {
   const enable = { "freedom/erica": { "research.fetch": { allow: ["https://docs.freedom.test/"] } } };
   it("keeps a valid enable alongside allowedDirectories", () => {
     const r = parseOptions({ allowedDirectories: ["/a"], permissions: { enable } }, identityFs);
-    expect(r.ok && r.options.permissions.ericaFetch).toEqual(["https://docs.freedom.test/"]);
+    expect(r.ok && r.options.policy.agents["freedom/erica"]!.fetchPrefixes).toEqual(["https://docs.freedom.test/"]);
   });
   it("rejects the whole options object for an invalid enable", () => {
     const bad = { "freedom/erica": { "research.fetch": { allow: ["http://docs.freedom.test/"] } } };
     expect(parseOptions({ allowedDirectories: ["/a"], permissions: { enable: bad } }, identityFs).ok).toBe(false);
   });
+});
+
+import { parsePolicyOptions } from "../../src/options.js";
+
+describe("parsePolicyOptions (v3 selection)", () => {
+  it("rejects policy together with permissions, with a fixed message", () => {
+    const r = parsePolicyOptions({ policy: { version: 3 }, permissions: {} });
+    expect(r).toEqual({ ok: false, error: "invalid options: permissions and policy cannot be combined" });
+  });
+  it("rejects an accessor policy without evaluating it", () => {
+    const o: Record<string, unknown> = {};
+    Object.defineProperty(o, "policy", { enumerable: true, get: () => { throw new Error("evaluated"); } });
+    expect(parsePolicyOptions(o).ok).toBe(false);
+  });
+  it("keeps warnings of a valid policy", () => {
+    const r = parsePolicyOptions({ policy: { version: 3, profiles: { x: { extends: ["freedom:v06-implementer", "freedom:none"] } }, default: "x" } });
+    expect(r.ok && r.policy.warnings.length).toBe(1);
+    expect(r.ok && r.policy.source).toBe("v3");
+  });
+  it("neither option means the v0.6.0 default; permissions means legacy", () => {
+    const d = parsePolicyOptions({});
+    expect(d.ok && d.policy.source).toBe("default");
+    const l = parsePolicyOptions({ permissions: { observe: true } });
+    expect(l.ok && l.policy.source).toBe("legacy");
+  });
+  it("an invalid policy is not an invalid-looking default", () => expect(parsePolicyOptions({ policy: {} }).ok).toBe(false));
 });

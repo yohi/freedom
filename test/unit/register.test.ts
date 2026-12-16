@@ -3,7 +3,8 @@ import { AGENT_SPECS, markerFor, type AgentSpec } from "../../src/agents/catalog
 import { AgentRegistry } from "../../src/agents/register.js";
 import { rulesFor, type Rule } from "../../src/guard/matrix.js";
 import { nativeFetchRules } from "../../src/guard/fetch-url.js";
-import { parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
+import { parseLegacyPermissions as parsePermissionPolicy } from "../../src/policy/legacy.js";
+import type { ResolvedPolicy as PermissionPolicy } from "../../src/policy/types.js";
 import { G3_CONFIRMED, createNativePort, type FreedomContext } from "../../src/native.js";
 
 // ---------------------------------------------------------------------------------------------
@@ -1074,5 +1075,39 @@ describe("AgentRegistry research.fetch projection", () => {
     await registry.register();
     await registry.recheck();
     expect(await registry.status(erica.id)).toMatchObject({ state: "VERIFIED" });
+  });
+});
+
+import { projectAgentRules } from "../../src/agents/register.js";
+import { parsePolicyOptions } from "../../src/options.js";
+
+describe("projectAgentRules", () => {
+  it("equals AgentPolicy.rules and throws for an unknown agent", () => {
+    const r = parsePolicyOptions({ permissions: { agents: { "freedom/kira": { capabilities: { "filesystem.edit": "ask" } } } } });
+    if (!r.ok) throw new Error("x");
+    expect(projectAgentRules(r.policy, "freedom/kira")).toBe(r.policy.agents["freedom/kira"]!.rules);
+    expect(() => projectAgentRules(r.policy, "freedom/nobody")).toThrow();
+  });
+});
+
+describe("v3 policy projection and integrity share one snapshot", () => {
+  it("a profile that does not start with the role rules still verifies", async () => {
+    const parsed = parsePolicyOptions({ policy: { version: 3, profiles: { n: { extends: ["freedom:none"], rules: [{ action: "read", resource: "*", effect: "allow" }] } }, default: "n" } });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const policy = parsed.policy;
+    const script: AgentScript = (id) => {
+      const s = AGENT_SPECS.find((x) => x.id === id)!;
+      const info = freedomInfo(s);
+      info.permissions = policy.agents[id]!.rules.map((r) => ({ ...r }));
+      return info;
+    };
+    const fake = new Fake(script);
+    const registry = new AgentRegistry(createNativePort(fake.ctx()), undefined, policy);
+    await registry.register();
+    const ed = makeEditor([]);
+    fake.registrationFor(kira.id)!.cb(ed.editor);
+    expect(ed.agents.get(kira.id)!.permissions).toEqual([...policy.agents[kira.id]!.rules]);
+    await registry.recheck();
+    for (const s of AGENT_SPECS) expect(await registry.status(s.id)).toMatchObject({ state: "VERIFIED" });
   });
 });

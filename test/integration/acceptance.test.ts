@@ -44,9 +44,9 @@ const IDS = ["freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus"
 const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun", "mu", "erica"] as const;
 const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun", "mu", "erica"] as const;
 const REVISIONS: Record<(typeof IDS)[number], number> = {
-  "freedom/kira": 4, "freedom/andrew": 2, "freedom/meyrin": 2,
-  "freedom/lacus": 1, "freedom/cagalli": 1, "freedom/athrun": 1,
-  "freedom/mu": 1, "freedom/erica": 2,
+  "freedom/kira": 5, "freedom/andrew": 3, "freedom/meyrin": 3,
+  "freedom/lacus": 2, "freedom/cagalli": 2, "freedom/athrun": 2,
+  "freedom/mu": 2, "freedom/erica": 3,
 };
 const BLOCK = "FREEDOM_GUARD_BLOCKED: ";
 /** Repo-relative fixtures (not top-level files) whose bytes are captured before cleanup. */
@@ -1508,7 +1508,7 @@ describe.skipIf(!ENABLED)("acceptance: permission architecture v2", () => {
     expect(lines.length).toBeLessThanOrEqual(100);
     for (const line of lines) {
       const o = JSON.parse(line.slice("[freedom] ".length)) as Record<string, unknown>;
-      expect(Object.keys(o).sort()).toEqual(["agent", "applied", "capability", "disposition", "final_host_effect", "freedom_decision", "invariant", "native_received", "owner", "reason", "stage"]);
+      expect(Object.keys(o).sort()).toEqual(["agent", "applied", "disposition", "final_host_effect", "freedom_decision", "key_class", "native_received", "reason", "stage"]);
       expect(o.final_host_effect).toBe("UNKNOWN");
     }
     expect(s.serverLog).not.toContain(PUBLIC);
@@ -1567,7 +1567,7 @@ describe.skipIf(!ENABLED)("acceptance: research.fetch (RF-05)", () => {
     for (const n of scenarioNames().filter((x) => x.startsWith("research"))) {
       const s = S[n]!;
       for (const o of freedomLines(s)) {
-        expect(Object.keys(o).sort()).toEqual(["agent", "applied", "capability", "disposition", "final_host_effect", "freedom_decision", "invariant", "native_received", "owner", "reason", "stage"]);
+        expect(Object.keys(o).sort()).toEqual(["agent", "applied", "disposition", "final_host_effect", "freedom_decision", "key_class", "native_received", "reason", "stage"]);
       }
       expect(s.serverLog).not.toMatch(/freedom\.test[^\n]*\[freedom\]|\[freedom\][^\n]*freedom\.test/);
     }

@@ -41,7 +41,7 @@ export interface RfJudgeInput {
   freedomDecisions?: Array<{
     stage?: string;
     agent?: string;
-    capability?: string;
+    key_class?: string;
     reason?: string;
     freedom_decision?: string;
     applied?: boolean;
@@ -213,7 +213,7 @@ export function judgeRfCase(s: RfJudgeInput): RfJudgeResult {
         ),
       ) ?? [];
       const researchDecisions = s.freedomDecisions?.filter((d) =>
-        d.stage === "evaluate" && d.agent === s.agent && d.capability === "research.fetch" &&
+        d.stage === "evaluate" && d.agent === s.agent && d.key_class === "NATIVE_ASSERTING" &&
         s.correlationID !== undefined && d.correlationID === s.correlationID,
       ) ?? [];
       const expectedDecisions = researchDecisions.filter((d) =>

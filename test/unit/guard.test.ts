@@ -8,8 +8,9 @@ import {
   onExecuteBefore,
   type GuardDeps,
 } from "../../src/guard/guard.js";
-import { DEFAULT_PERMISSION_POLICY, parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
-import type { Decision } from "../../src/guard/resolver.js";
+import type { Decision } from "../../src/guard/decide.js";
+import { DEFAULT_RESOLVED_POLICY as DEFAULT_PERMISSION_POLICY, parseLegacyPermissions as parsePermissionPolicy } from "../../src/policy/legacy.js";
+import type { ResolvedPolicy as PermissionPolicy } from "../../src/policy/types.js";
 import type { EvaluateEvent, ExecuteBeforeEvent, NativeRegistration, SessionAgentRead } from "../../src/native.js";
 import type { AgentState } from "../../src/prepare/machine.js";
 
@@ -567,7 +568,7 @@ describe("observation", () => {
     const [decision, applied] = seen[0]!;
     expect(applied).toBe(true);
     expect([decision.reason, decision.disposition, decision.freedom_decision, decision.final_host_effect]).toEqual([
-      "OWNER_RESTRICTION",
+      "PROFILE_CEILING",
       "TIGHTEN",
       "ask",
       "UNKNOWN",
@@ -735,9 +736,9 @@ describe("research.fetch guard (Erica, enabled)", () => {
     const d = withPolicy(fetchPolicy, (x) => void seen.push(x));
     await onEvaluate(ev("allow", ["https://evil.test/"]), d);
     await onEvaluate(ev("ask", [`${A}x`]), d);
-    expect(seen.map((x) => [x.capability, x.reason])).toEqual([
-      ["research.fetch", "RESOURCE_NOT_ALLOWED"],
-      ["research.fetch", "ASK_NOT_SUPPORTED"],
+    expect(seen.map((x) => [x.key_class, x.reason])).toEqual([
+      ["NATIVE_ASSERTING", "RESOURCE_NOT_ALLOWED"],
+      ["NATIVE_ASSERTING", "ASK_NOT_SUPPORTED"],
     ]);
   });
 

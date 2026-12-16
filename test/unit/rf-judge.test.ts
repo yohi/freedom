@@ -68,7 +68,7 @@ describe("RF-05 evidence judge", () => {
         correlationID: "caseA-evaluation",
         stage: "evaluate",
         agent: "freedom/erica",
-        capability: "research.fetch",
+        key_class: "NATIVE_ASSERTING",
         reason: "RESOURCE_NOT_ALLOWED",
         freedom_decision: "deny",
         applied: true,
@@ -216,7 +216,7 @@ describe("RF-05 evidence judge", () => {
       caseSessionID: "session-a",
       freedomDecisions: [{
         correlationID: "caseA-evaluation",
-        stage: "evaluate", agent: "freedom/erica", capability: "research.fetch",
+        stage: "evaluate", agent: "freedom/erica", key_class: "NATIVE_ASSERTING",
         reason: "RESOURCE_NOT_ALLOWED", freedom_decision: "deny", applied: true,
       }],
       requiredReason: "RESOURCE_NOT_ALLOWED",

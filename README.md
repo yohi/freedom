@@ -61,6 +61,10 @@ intended to be available as a GitHub Release asset.
 - Options: `allowedDirectories` (validated, but no effect while Session
   Preparation is on hold) and `permissions` (restrict-only, see
   [Owner permission policy](#owner-permission-policy)).
+- Option `policy` (Permission Architecture v3, unreleased): Owner-defined
+  permission profiles for all eight agents, set by configuration only. See
+  [Permission Architecture v3](#permission-architecture-v3). `policy` and
+  `permissions` cannot be combined.
 - Unknown option keys: Freedom logs an error and registers nothing.
 - No option widens permissions, disables the guard, or enables Session
   Preparation. The one exception is `permissions.enable`, which lets only
@@ -86,7 +90,32 @@ Cagalli, Athrun, Mu, and Erica are read-only. Read-only is not an OS sandbox,
 and later plugin hooks or user resource policies retain the limitations
 described below.
 
+## Permission Architecture v3
+
+Status: implemented on the `feature/permission-v3` branch and **not released**;
+the runtime acceptance against the pinned host was not run (see
+[the guide](docs/permission-v3.md#gate-results)).
+
+With the new `policy` option the Owner defines profiles (inheritance, default,
+per-agent assignment and override). Freedom resolves them into native
+OpenCode permission rules for all eight agents and adds only a small guard:
+fixed HOLD, per-action ceilings, assert-less tools, MCP namespace checks,
+strict fetch prefixes and the Code Mode `fetch` policy. New MCP servers, tools
+and web policies are configuration, not releases. Without `policy` everything
+below (the v0.6.0 behaviour and `permissions`) is unchanged. The profile
+rules replace the fixed role limits **only when `policy` is set**; prompts no
+longer state permissions.
+
+Guarantee scope: the action ceiling is per action, not a resource-level
+guarantee; Freedom enforces extra resource-level checks only for strict URL
+prefixes and per-server `mcp` rules. See
+[docs/permission-v3.md](docs/permission-v3.md) for the schema, migration,
+rollback, examples, residual risks and the observation log contract.
+
 ## Permissions
+
+The sections below describe the v0.6.0 behaviour and the `permissions`
+option, which apply when `policy` is not set.
 
 Summary of the Permission Matrix ([spec section 7][spec]). Rules are
 last-match-wins, and the baseline is `* deny`.

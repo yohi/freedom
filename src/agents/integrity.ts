@@ -15,8 +15,8 @@ export type FingerprintResult = "MATCH" | "MISMATCH" | "ABSENT";
 
 const sameRule = (a: Rule, b: Rule): boolean => a.action === b.action && a.resource === b.resource && a.effect === b.effect;
 
-const hasRulePrefix = (spec: AgentSpec, view: AgentView): boolean => {
-  const expected = rulesFor(spec.role);
+/** The agent's projected rule list must be a prefix of what the host holds; the host may append rules after it. */
+const hasRulePrefix = (view: AgentView, expected: readonly Rule[]): boolean => {
   if (view.permissions.length < expected.length) return false;
   return expected.every((rule, i) => sameRule(rule, view.permissions[i]!));
 };
@@ -26,18 +26,22 @@ const hasRulePrefix = (spec: AgentSpec, view: AgentView): boolean => {
  * definition. This is NOT origin authentication. Fail-closed: the full system
  * prompt must be identical, not just the marker line.
  */
-export const checkIntegrity = (spec: AgentSpec, view: AgentView | undefined): FingerprintResult => {
+export const checkIntegrity = (
+  spec: AgentSpec,
+  view: AgentView | undefined,
+  expected: readonly Rule[] = rulesFor(spec.role),
+): FingerprintResult => {
   if (view === undefined) return "ABSENT";
   if (view.system !== spec.system) return "MISMATCH";
   if (view.description !== spec.description) return "MISMATCH";
   if (view.mode !== spec.mode) return "MISMATCH";
-  if (!hasRulePrefix(spec, view)) return "MISMATCH";
+  if (!hasRulePrefix(view, expected)) return "MISMATCH";
   return "MATCH";
 };
 
 /** True if any marker line or the Freedom rule prefix is present (used to confirm disposal). */
-export const hasFreedomTrace = (spec: AgentSpec, view: AgentView): boolean => {
+export const hasFreedomTrace = (spec: AgentSpec, view: AgentView, expected: readonly Rule[] = rulesFor(spec.role)): boolean => {
   const needle = `[freedom-agent id=${spec.id} `;
   if (view.system?.split("\n").some((line) => line.includes(needle))) return true;
-  return hasRulePrefix(spec, view);
+  return hasRulePrefix(view, expected);
 };

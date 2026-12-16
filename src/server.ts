@@ -3,7 +3,7 @@ import path from "node:path";
 import { Plugin } from "@opencode/plugin";
 import { AgentRegistry } from "./agents/register.js";
 import { installGuard, type GuardDeps, type GuardEvaluateObservation } from "./guard/guard.js";
-import type { Decision } from "./guard/resolver.js";
+import type { Decision } from "./guard/decide.js";
 import { createNativePort, type FreedomContext, type NativeRegistration } from "./native.js";
 import { parseOptions, type FsPort } from "./options.js";
 
@@ -46,9 +46,7 @@ function makeObserver(): (decision: Decision, applied: boolean) => void {
       JSON.stringify({
         stage: d.stage,
         agent: d.agent,
-        capability: d.capability,
-        invariant: d.invariant,
-        owner: d.owner,
+        key_class: d.key_class,
         native_received: d.native_received,
         freedom_decision: d.freedom_decision,
         reason: d.reason,
@@ -88,7 +86,7 @@ function makeEvaluateTestObserver(): GuardDeps["onEvaluateObservation"] {
         decision: {
           stage: decision.stage,
           agent: decision.agent,
-          capability: decision.capability,
+          key_class: decision.key_class,
           freedom_decision: decision.freedom_decision,
           reason: decision.reason,
           applied,
@@ -137,7 +135,7 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
 
   const port = createNativePort(ctx as FreedomContext);
   // One immutable snapshot, shared by the native projection and the guard (no other policy state exists).
-  const policy = parsed.options.permissions;
+  const policy = parsed.options.policy;
   const registry = new AgentRegistry(
     port,
     () => log("the agent.updated stream was lost: agent definitions can no longer be verified, so Freedom stays fail-closed until the host is restarted"),
