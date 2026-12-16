@@ -296,10 +296,18 @@ separately approved.
 
 ## Gate results
 
-Fixed toolchain and an isolated network were not available in the
-implementation environment: Bun 1.4.2 was found (1.4.5 required), no host
-tarball and no declared network isolation. Gates F-1 to F-4 and the
-integration acceptance AC-01 to AC-09 are therefore **BLOCKED / NOT_RUN**; see
-`docs/superpowers/evidence/2026-12-16-v3-gates.md` and
-`docs/superpowers/evidence/2026-12-16-v3-acceptance.md`. The decision logic is
-covered by unit, golden and differential tests only.
+Observed on OpenCode v2.5.1 (Bun 1.4.5, loopback-only network namespace, scripted
+mock LLM). Details: `docs/superpowers/evidence/2026-12-16-v3-gates.md` and
+`docs/superpowers/evidence/2026-12-16-v3-acceptance.md`.
+
+- F-1: Global rules reach Freedom agents; a user-defined `freedom/meyrin` wins.
+- F-2: `info.options.namespace` matches the normalised server name, for direct
+  and Code Mode calls. MCP tools are Code Mode tools by default.
+- F-3: a direct WebFetch is told apart from a Code Mode `fetch` (source is the
+  `webfetch` call without `metadata.method` versus the `execute` call with it), so
+  `WEBFETCH_DIRECT_SOURCE_CONFIRMED` is true. `tools.webfetch` is not callable in
+  Code Mode on this host, so `WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED` stays false.
+- F-4: a denial raised in `execute.before` stops the tool body (no side effect);
+  a Native deny hides the tool. Success controls ran in the same setup.
+- Not covered: `opencode:` URLs through `shell` (no shell in Code Mode on this
+  host) and the interactive Native pending of `shell` ask (existing acceptance).

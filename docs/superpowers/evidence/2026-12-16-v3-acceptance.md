@@ -1,53 +1,49 @@
-# v3 acceptance AC-01 to AC-11: evidence
+# Permission Architecture v3 — AC-01〜AC-11 受入記録
 
-Date: 2026-12-16. Branch `feature/permission-v3`, uncommitted work tree.
+実行日: 2026-12-16。条件は `2026-12-16-v3-gates.md` の「実行条件」と同じ(Host v2.5.1、Bun 1.4.5、`lo` のみの隔離NS)。
+前回記録は置き換えた。
 
-Runtime items are BLOCKED/NOT_RUN for the reasons in
-`2026-12-16-v3-gates.md`. "Unit" below means decision logic exercised in-process
-by Vitest, not behaviour observed on the OpenCode host.
+## 実行結果
 
-| ID | Runtime (host) | Unit / static evidence |
+| 検証 | 結果 |
+| --- | --- |
+| Unit | 29ファイル・687件 PASS(公式スクリプト内、Bun 1.4.5) |
+| Golden / Differential | 上記Unitに含む。旧Oracleとの不一致 0 |
+| Typecheck / Build | PASS(公式スクリプト内) |
+| Integration(全体) | 5ファイル・77件 PASS、skip 0、失敗 0(既存v0.6.0 26+21+17件、v3 Gate 4件、v3 Acceptance 9件) |
+| 公式 `verify-release-package.sh` | 完走(終了コード 0) |
+
+## AC判定
+
+| AC | 判定 | 根拠(実Host) |
 | --- | --- | --- |
-| AC-01 new MCP by configuration only | NOT_RUN | PASS: `decide-tool` success control (new server, no product code) |
-| AC-02 profile switch, primary and child session | NOT_RUN | Not covered in-process (host sessions) |
-| AC-03 v0.6.0 unchanged, legacy WebFetch | NOT_RUN | PASS: golden (legacy adapter vs frozen v0.6.0 oracle) and differential (evaluate and execute.before, 8 configs x 8 agents x identities) with 0 divergences; legacy Erica source-less WebFetch succeeds |
-| AC-04 invalid config registers nothing | NOT_RUN | PASS: schema/options tests (cycles, unknown names, both options, bad effects); `setup` no-registration tests unchanged |
-| AC-05 assert-less ask blocked | NOT_RUN | PASS: `decide-tool`; write/patch map to edit without `info` |
-| AC-06 MCP identity, collision table | NOT_RUN | PASS: all four collision cases, both rule orders, ask vs allow always denied, identity missing/mismatch, G-f keeps a delegated ask |
-| AC-07 Code Mode six paths | NOT_RUN | PASS (unit): execute deny/allow, direct fetch deny/rules, POST/redirect, ledger anomalies, constants true/false. "Effectively prohibited" for a v3 profile is **not** confirmed on the host |
-| AC-08 HOLD | NOT_RUN | PASS: owner `allow` for `freedom_prepare_session` is overridden; `G3_CONFIRMED` unchanged (`false`) |
-| AC-09 eight agents | NOT_RUN | PASS: the documented eight-agent example parses and resolves (`doc-examples.test.ts`); no per-agent host success/denial |
-| AC-10 Unit/Typecheck/Build/Integration/Package | PARTIAL | Unit PASS, typecheck PASS, build PASS, package PASS (see below). Integration: not run (BLOCKED) |
-| AC-11 gates recorded | PASS (as a record) | All gates NOT_RUN/BLOCKED, recorded as such |
+| AC-01 | PASS | 同一Buildで、Server無し→呼出し0。設定追加後は `fixture_echo` 成功(namespace `fixture` 観測)、`write_note` は PROFILE_DENY で拒否、副作用なし |
+| AC-02 | PASS | read→explore で Primary と Native Child の両方が 拒否→成功 |
+| AC-03 | PASS | 旧Erica: 許可URLの直接WebFetchが成功しMockに到達。Prefix外・redirect先(evil)・Code Mode fetch はMockに届かない。既存 acceptance 全26件 PASS |
+| AC-04 | PASS | 循環、`permissions`+`policy` 併存の両方で Freedom Agent 0件、`invalid options` を記録 |
+| AC-05 | PASS(一部) | 非assert Tool: ask は拒否、allow は成功。**shell ask の Native pending は本ファイルでは未対象**(既存 acceptance の restricted が対象) |
+| AC-06 | PASS | namespace不一致は拒否。衝突表4行は、Hostが実際に振り分けたServerと規則順に基づき表どおり(拒否はMCP_RULE_CONFLICT / Native deny による非公開+MCP_IDENTITY_UNAVAILABLE)。副作用なし |
+| AC-07 | PASS(一部) | execute deny は本体前に拒否(副作用なし)、通常WebFetch は成功。内部の `write_note` deny は同一Scriptの成功対照つきで拒否。Code Mode fetch の GET/POST/redirect は既定deny でMock未到達。`codemode.fetch:"rules"` では到達、Prefix外redirectは未到達。**未対象**: `opencode:` URL と shell(このHostでは Code Mode 内に shell/read が無い)、Code Mode内 WebFetch Tool(経路なし) |
+| AC-08 | PASS | `freedom_prepare_session` は未登録で成功しない。`G3_CONFIRMED=false` |
+| AC-09 | PASS | 8 Agent それぞれ、許可MCPの成功1件と拒否1件。副作用なし |
+| AC-10 | PASS | 上表。公式スクリプト完走 |
+| AC-11 | PASS | F-1〜F-4 を `2026-12-16-v3-gates.md` に記録 |
 
-## AC-10 detail
+## Package
 
-- Unit: 28 files, 683 tests, all passed (Bun 1.4.2, not the fixed 1.4.5).
-- Typecheck and build: passed.
-- Integration: `FREEDOM_INTEGRATION=1` was **not** run: preflight BLOCKED. The
-  existing v0.6.0 integration suites were edited for the new log vocabulary
-  (`key_class` instead of `capability`/`invariant`/`owner`) and the agent
-  revisions; those edits are **unexecuted**. Without the flag the integration
-  directory reports 5 passed, 72 skipped.
-- The official `scripts/verify-release-package.sh` was not run as a whole (its
-  integration step is BLOCKED and it writes `release-artifacts/freedom.tgz`).
-  Its package checks were reproduced against a temporary directory: required
-  entries present, allowlist regex clean, no `src`/`test`/old engine files,
-  `dist/policy/*` and `dist/guard/decide.*` present, package.json fields equal.
+| 項目 | 値 |
+| --- | --- |
+| 生成物 | `release-artifacts/freedom.tgz`(Git管理外、未Commit) |
+| version | 0.6.0(変更なし) |
+| サイズ | 44,833 bytes |
+| SHA-256 | `9fb5e1e7f248f8b311a125f27211d73e7cb285c6755aebae9fefea4b18556d0c` |
+| 内容 | 61ファイル。`dist/policy/*`・`dist/guard/decide.*` を含み、`src`・`test`・旧認可Engineを含まない |
 
-Verification package (temporary, not a release artefact):
-`/tmp/freedom-pack-Uo30j5/yohi-freedom-0.6.0.tgz`, 44639 bytes, version
-0.6.0 (unchanged), SHA-256
-`8b6b4fc404efe6ab2452f7917e5c9e3ed138375dc1833d1aeddc63b03db09c0f`.
+通常環境へはインストールしていない。
 
-## Markdownlint (actual)
+## 受入の限界
 
-`npx --no-install markdownlint-cli2` (v0.24.2, no config file in the repo):
-
-- `docs/permission-v3.md`: 0 issues.
-- `README.md`: 11 issues, identical in count to the committed README before
-  this change (pre-existing MD013/MD004).
-- The two evidence files in `docs/superpowers/evidence/`: 21 MD013 findings
-  (wide tables), left as is.
-- The approved design and plan documents: 270 MD013 line-length findings. They
-  were not edited and no lint setting was changed.
+- Bun 1.4.5 は rootless docker のイメージ層内バイナリで、出所は上流と照合していない。
+- 隔離は `unshare -rn` で、Harness とは別の既存OS機構。Owner が別の隔離基盤を指定する場合は再実行が必要。
+- Freedom の観測ログは BLOCK/TIGHTEN のみを記録する(仕様§13)。許可された呼出しの identity は受動Observerで確認した。
+- 単一のMock LLM・単一Host版での観測であり、他版への一般化はしない。

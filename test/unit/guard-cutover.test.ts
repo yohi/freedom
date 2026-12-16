@@ -49,13 +49,18 @@ describe("guard wired to ResolvedPolicy", () => {
     await onExecuteBefore(call("webfetch", { id: "w2", codemode: true }), d);
     expect(d.ledger!.get("s1", "w2")).toEqual({ agent: "freedom/kira", path: "CODEMODE_TOOL" });
   });
-  it("a Code Mode capable agent: webfetch evaluate with the default (false) constants follows codemode.fetch", async () => {
+  it("a Code Mode capable agent: a ledgered direct WebFetch is normal (DIRECT confirmed by Gate F-3); a Code Mode fetch follows codemode.fetch", async () => {
     const policy = policyWith([rule("execute", "allow"), rule("webfetch", "allow", "https://*")]);
     const d = deps(policy);
     await onExecuteBefore(call("webfetch", { id: "w1" }), d);
-    const e = ev({ action: "webfetch", resources: ["https://x.test/"], source: { id: "w1" } });
-    await onEvaluate(e, d);
-    expect(e.effect).toBe("deny");
+    const direct = ev({ action: "webfetch", resources: ["https://x.test/"], source: { id: "w1" } });
+    await onEvaluate(direct, d);
+    expect(direct.effect).toBe("allow");
+    // A Code Mode fetch: the source is the `execute` call (never ledgered) and the host attaches metadata.method.
+    await onExecuteBefore(call("execute", { id: "x1" }), d);
+    const viaCodeMode = ev({ action: "webfetch", resources: ["https://x.test/"], source: { id: "x1" }, metadata: { method: "GET" } });
+    await onEvaluate(viaCodeMode, d);
+    expect(viaCodeMode.effect).toBe("deny");
   });
   it("legacy Erica direct WebFetch with no source still works; Code Mode execute is blocked", async () => {
     const policy = parseLegacyPermissions({ enable: { "freedom/erica": { "research.fetch": { allow: ["https://docs.freedom.test/"] } } } });

@@ -895,9 +895,8 @@ describe.skipIf(!ENABLED)("acceptance (FREEDOM_INTEGRATION=1, Agent Library MVP)
       expect(data.model ?? undefined).toBeUndefined();
       expect(listed!.model ?? undefined).toBeUndefined();
       if (id === "freedom/kira") {
-        expect(data.system).toContain("must not delegate tasks to other agents");
-        expect(data.system).toContain("use the network");
-        expect(data.system).toContain("host-level execute tools");
+        // Permission Architecture v3 (plan Task 7): the prompt no longer lists permissions; it states one principle.
+        expect(data.system).toContain("Use only the tools available to you in this session, and never work around a permission restriction.");
         expect(data.system).not.toMatch(/\b(?:primary|subagent)\b/i);
       }
       expect(s.obs.integrity[id]).toEqual({ read: "ok", present: true, fingerprint: "MATCH", freedomTrace: true });
