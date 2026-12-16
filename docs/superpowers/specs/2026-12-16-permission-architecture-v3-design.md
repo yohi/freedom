@@ -1,8 +1,9 @@
 # Freedom Permission Architecture v3 — Configuration-driven Agent Policy 設計書
 
-- Revision: R0.2.0 / As-of: 2026-12-16 JST
+- Revision: R0.3.0 / As-of: 2026-12-16 JST
+- R0.3.0 Owner採択事項の反映（F-001〜F-005。アーキテクチャ不変）: F-001 MCPのask/allow衝突は常に拒否する単純方式（MCP認可用Ledger・確認定数を廃止、§6.2）／F-002 旧WebFetch互換性とCode Mode直接fetchの両立（§4、§5.2、§8.2）／F-003 Task 3〜6の一括切替境界（§4、§16、計画）／F-004 Runtime受入の境界（§10）／F-005 文書・型・ログの同期（§5.2、§11、§13）。いずれも文書への反映のみで、実装・実証は未実施（NOT_RUN）。
 - R0.2.0 限定補正（Owner指示 S-01〜S-04、アーキテクチャ・採択事項は不変）: S-01 MCP規則の衝突解決（§6.2）／S-02 Code Mode直接fetchの識別とFail-Closed（§8.2、§10）／S-03 Resource認可の保証範囲（§5.2、§15）／S-04 Task 0の観測成立性（§10）。いずれも文書への反映のみで、実装・実証は未実施（NOT_RUN）。
-- 採択状況: 設計R0.1.0と実装計画Task 0〜9をOwnerが基本採択済み（2026-12-16）。将来の実装方式はNative（`superpowers:executing-plans`）。実装開始は未承認。
+- 採択状況: 設計R0.2.0と実装計画Task 0〜9、F-001〜F-005をOwnerが採択済み（2026-12-16）。将来の実装方式はNative（`superpowers:executing-plans`）。実装開始は未承認。作業ブランチ `feature/permission-v3` は作成済み（文書のみのcommit `041235a`、push済み）。
 - Issue: [#21](https://github.com/yohi/freedom/issues/21)
 - Baseline: v0.6.0（公開済み）、master `d0cfa2b0d0c00fed2a9ce63c3ddde592eea16b69`
 - Target: v0.7.0候補（版番号未確定、更新・公開は別承認）
@@ -131,10 +132,12 @@ Plugin `options` に新キー `policy` を追加する。**`policy` があるこ
 - **権限Engineは1つにする。** 旧 `permissions` は、parse時に**同じ解決済みAgent規則の型へ変換**する（legacy adapter）。Kiraは `freedom:v06-implementer`、他7名は `freedom:v06-read-only` をベースに、旧Owner制限（capability→action表に従ってaction単位で `resource:"*"` を追加。v0.6.0の `rulesForAgent` と同じ順序）と、Ericaの `enable.research.fetch.allow` → `webfetch.prefixes` を加える。
 - **旧設定のNative投影:** §3.3の組立てを使わず、v0.6.0の `rulesForAgent` と同じ列を出力する（基底denyと `freedom_prepare_session` denyは、既に `rulesFor` に含まれる）。HOLDは、Guard G-aでも強制する。
 - **互換性の受入:** 旧設定（未指定・`{}`・制限例・Erica fetch例の全パターン）について、投影結果がv0.6.0の `rulesForAgent` の出力と**完全一致**することをgolden testで固定する。Guardの判定は、**結果の等価**（block/allow、最終effect、error code、拒否メッセージ）で確認する。v0.6.0の `resolver.ts`/`policy.ts`/`capabilities.ts` は、`test/support/v06-oracle/` にテスト専用の比較基準として凍結コピーする。旧設定の代表入力（8 Agent × 既知・未知action × 3 effect × Identity状態 × fetch URL群）で、新Guardとの差分テストを行う。v2内部の値（`invariant`/`owner`/`INVARIANT_LIMIT` 等）を検査している既存テストは、この差分テストと新しい語彙のテストに置き換える。それ以外の既存テスト（Integration、G1/G2、登録・撤去、options）は変更せずに通す。
-- **v0.6.0の強制内容のうち、互換で維持するもの:** 未知Tool拒否、Code Mode経由のresearch.fetch拒否、`registryVerified` 未確認時のfetch拒否、UNIDENTIFIEDの扱い。v3のGuard経路（§5）に乗せたうえで、旧設定と組込みProfileの組合せで同じ結果になることを確認する。
+- **v0.6.0の強制内容のうち、互換で維持するもの:** 未知Tool拒否、Code Mode経由のresearch.fetch拒否、`registryVerified` 未確認時のfetch拒否、厳格URL Prefix、URL不正時の拒否、厳格方式でのask→deny、Native deny/askの非緩和、拒否結果とエラー契約（`GUARD_BLOCKED` とメッセージ）、UNIDENTIFIEDの扱い。v3のGuard経路（§5）に乗せたうえで、旧設定と組込みProfileの組合せで同じ結果になることを確認する。
+- **旧WebFetch（Erica research.fetch）の互換（F-002）:** 旧設定では、全8 Agentの解決済み規則で `execute` がdenyだけに到達し、Guardがexecute.beforeで `execute` Toolを拒否する。つまり、Code Modeが**実効的に禁止された経路**（§8.2の経路1）である。v0.6.0では、Code Modeの `execute` がスクリプト実行前に拒否されることを、既存受入 `acceptance-indirect-paths-blocked` が成功対照付きで実証済み（v0.6.0時点の証拠。v3 Buildでは§14 AC-03/AC-07で再確認する）。したがって旧設定の `webfetch` evaluateは、source相関に依存せず、v0.6.0と同じ規則（`registryVerified`、Prefix、ask→deny）で判定する。source欠落や記録漏れを理由に、正当な通常WebFetchを拒否しない。Code Mode内からのWebFetch Tool呼出しは、v0.6.0どおりexecute.beforeで拒否する。
+- **一括切替（F-003）:** 任意のv3設定を旧Capability方式へ逆変換するAdapterは作らない。旧Engine（`capabilities.ts`/`policy.ts`/`resolver.ts`）は、新Engineへの切替（Options・Registry・Guard・`server.ts` が同じ `ResolvedPolicy` snapshotを使う状態）が完了するまで本番経路に残し、切替と同時に撤去する。旧設定の解析に必要な定義（旧 `permissions` のSchema解析、`matrix.ts` の `rulesFor`、`fetch-url.ts`）は、Legacy Adapterと組込みProfileの定義として残す。旧認可Engine（Capability ceilingによる判定）は製品に残さず、v0.6.0のoracleとしてテスト専用に凍結する。
 - **旧設定を新しい緩いProfileへ自動変換しない。** 移行はOwnerが `permissions` を削除し、`policy` を書くことで行う。対応表と、等価なv3設定例を `docs/permission-v3.md` に載せる。
 - **ロールバック:** `policy` を削除し、旧 `permissions` に戻すか、v0.6.0のPackageに戻す。状態を永続化しないため、移行に伴うデータはない。ただしHostの保存承認（H-3）は残る（§12）。
-- **撤去するもの:** `capabilities.ts` のRole ceilingによる「上限検査」、`parseEricaFetch` のAgent固有処理、`resolver.ts` のCapability別分岐。`matrix.ts` の規則列は組込みProfileの定義として残す。
+- **撤去するもの（切替時）:** `capabilities.ts`（Role ceilingによる上限検査とCapability表）、`policy.ts` の判定関数（`ownerEffect`/`fetchAllowFor`/`rulesForAgent`。解析部はLegacy Adapterへ移す）、`resolver.ts` のCapability別分岐。`parseEricaFetch` の解析はLegacy Adapter内に残すが、Agent固有の判定コードは残さない。`matrix.ts` の規則列は組込みProfileの定義として残す。
 
 ## 5. Native投影とGuardの責務
 
@@ -165,7 +168,7 @@ Guardは次の項目（G-a〜G-f）に限定する。それ以外の判定はNat
 4. **action単位の上限（G-f）:** そのAgentの解決済み規則列について、互換評価器（§5.4）で `action` の到達可能effect集合を求める。上限は、その集合で最も緩いeffectとする（allowを含めばallow、askが最も緩ければask、denyだけならdeny）。受け取ったeffectが上限より緩ければ、上限まで厳しくする。resource単位の判定はNativeに任せる。v0.6.0の「Capability ceilingによる上限・未知actionのdeny」は、この規則で同じ結果になる（旧設定では、上限がv0.6.0のceilingと一致する）。結果として、**Freedom Agentが使えるactionの種類と、そのaction全体で到達し得る最も緩いeffectは、Freedomの `policy` で上限が決まる。OpenCodeのGlobal/Session規則だけで、新しいactionが使えるようになったり、askのactionがallowになったりはしない**。狭める方向のHost規則（deny、ask）は、そのまま効く。
    - **S-03 保証範囲の限定:** これは**action単位の上限**であり、**resource単位の認可の保証ではない**。Profileがあるactionについて一部のresourceでもallowに到達するなら、上限はallowになる。そのため、Global/Session規則が同じaction内で別のresource（他のpath、他のURL、他のshellコマンド）をallowにする拡大は、Freedomは防がない。resource単位の最終認可はNative（Hostの評価）と、Host・Portal・IAM・OS・ネットワーク境界の責務とする。汎用のResource Protection Engineは追加しない。
    - Freedomがresource/Server単位で追加強制すると定義する範囲は、次の2つだけである。(i) 厳格URL Prefix（手順6、§7.1）、(ii) `mcp` 規則によるServer別のeffect解決（§6.2、execute.before）。これ以外にresource単位の保証はない。
-5. `webfetch` で、§8.2のCode Mode fetchに該当する場合は、`codemode.fetch` に従う（既定deny）。
+5. `webfetch` は、§8.2の経路判定に従う。Code Modeが実効的に禁止されたAgent（旧設定を含む）は通常のWebFetchとして扱う。Code Modeを使えるAgentでは、通常のWebFetchだと肯定的に確認できたものだけを通常扱いとし、それ以外は `codemode.fetch` に従う（既定deny）。
 6. `webfetch` で、`webfetch.prefixes` が有効な場合は、全resourceが `fetchURLAllowed` を満たさなければdeny。redirect hop（H-11/H-12、`assertNotDenied` 経由でもhookは呼ばれる）にも同じく適用する。厳格方式では、v0.6.0どおりaskをdenyにする（Prefix内はallowで運用する）。
 7. それ以外は**変更しない**。
 
@@ -174,13 +177,14 @@ v2のcapability ceiling/Owner effectとの `max` 合成は、上のaction単位�
 **execute.before**（既存どおり、event.agentだけを使い、欠落・不正なら拒否）:
 
 1. HOLD対象のToolなら拒否。
-2. 権限キー `key = info.options.permission ?? tool` を求める（H-7と同じ規則）。
+2. 権限キーを求める。`info.options.permission` がown dataで読めればそれを使う（H-7と同じ規則。Host組込みの `write`/`patch` は `edit` を宣言している）。`info` が欠落または読めない場合は、v0.6.0のTool→action表と同じ固定の互換表（`write`→`edit`、`patch`→`edit`）を適用し、それ以外はTool名を使う。旧設定でのv0.6.0互換（Kiraの `write`/`patch` 許可、read-onlyの拒否）を、`info` の有無に依存させないためである。
 3. keyが `mcp` 規則の投影名に一致すれば、MCP Toolとして§6の照合を行う。namespaceがあるだけではMCPとみなさない。Host組込みToolもnamespaceを持つ（例: `opencode_session_search`、namespace `opencode.session`）。
 4. Freedomの互換評価器（§5.4）で、keyの**到達可能effect集合**を求める。
    - 全resourceでdeny → `GUARD_BLOCKED`（Nativeでも非表示になる。H-7の二重化）。
    - Native承認が働くTool（§5.3の集合）→ allow/askを決めずに通す（NATIVE_REQUIRED）。
    - Native承認が働かないTool → 到達可能集合にaskまたはdenyが含まれれば拒否（ASK_UNAVAILABLE）。allowだけなら通す。
 5. `codemode:true` の内部呼出しにも同じ処理を適用する（§8.1）。
+6. keyが `webfetch` で、上の手順で拒否しなかった場合は、§8.2のWebFetch用Ledgerに（sessionID、呼出しID）→（Agent、経路: 直接/Code Mode内）を記録する。記録は判定を変えない。記録の失敗・容量超過は、後のevaluateで拒否側にだけ働く。MCP Toolは記録しない（F-001）。
 
 ### 5.3 Native承認が働く経路と働かない経路
 
@@ -214,21 +218,36 @@ H-15によりNativeの評価器を直接再利用できない。そのため、v
   1. `M` = 投影action（Wildcard込み）が `key` に一致する `mcp` 規則の全体（解決順）。`M` が空なら、MCP規則の対象外とし、通常の手順（§5.2 execute.beforeの4）に進む。
   2. `info.options.namespace` が取れない → 拒否（MCP_IDENTITY_UNAVAILABLE）。
   3. `Own` = `M` のうち、Serverの正規化名がnamespaceと一致するもの。`Own` が空 → 拒否（MCP_IDENTITY_MISMATCH）。例: Server `a` 向けの `a_*` だけがあり、Server `a_b` のTool `c`（`a_b_c`）が来た場合。
-  4. `ownEffect` = `Own` の最後の規則のeffect（Server別の規則として解決した値）。`nativeEffect` = そのAgentの解決済み規則列全体での `key` の到達可能effectのうち最も緩いもの（§5.4。他のServerの規則や `rules` の平坦な名前を含む、Nativeが実際に使う規則での値）。
-  5. `ownEffect` がdeny → 拒否（MCP_PROFILE_DENY）。**他のServer由来のallowで、対象Serverのdenyを緩和しない。**
-  6. `ownEffect` がaskで、`nativeEffect` がallow（他のServer由来のallowがNative側で勝つ衝突） → Native側のassertではaskが成立しない。evaluate hookで、そのMCP呼出しを対象Serverのeffect（ask）まで厳しくできる場合に限り通す。条件は、Gate F-2(c)で「MCPのassertの `source.id` がexecute.beforeの呼出しIDと一致する」ことが確認され、Guardが呼出しID→（namespace、ownEffect）の有界ledgerで照合できることである。確認できない場合は拒否（MCP_RULE_CONFLICT）。
-  7. `ownEffect` がallowまたはaskで、`nativeEffect` が同じかより厳しい → NATIVE_REQUIRED（Nativeに委ねる）。Nativeのdeny/askは解除しない。その結果、対象Serverでallowと書いていても、他のServerのdeny規則がNative側で勝てば拒否される（安全側。設定例で、Server名の接頭辞が重ならない書き方を推奨する）。
+  4. `ownEffect` = `Own` の最後の規則のeffect（Server別の規則として解決した値）。`nativeEffect` = そのAgentの解決済み規則列全体での `key` の到達可能effectのうち最も緩いもの（§5.4。他のServerの規則や `rules` の平坦な名前を含む、Native投影規則から求めた上限であり、Hostの最終判定ではない）。
+  5. **単純な衝突拒否（F-001、Owner採択）:** 次の表で決める。
+
+     | ownEffect | nativeEffect | Freedomの処理 |
+     | --- | --- | --- |
+     | deny | deny / ask / allow | 拒否（MCP_PROFILE_DENY） |
+     | ask | deny | 拒否（PROFILE_DENY） |
+     | ask | ask | Nativeへ委譲（NATIVE_REQUIRED） |
+     | ask | allow | 拒否（MCP_RULE_CONFLICT） |
+     | allow | deny | 拒否（PROFILE_DENY） |
+     | allow | ask | Nativeへ委譲（NATIVE_REQUIRED） |
+     | allow | allow | Nativeへ委譲（NATIVE_REQUIRED） |
+
+     **ownEffect=askかつnativeEffect=allowの衝突は常に拒否する**（Gate F-2(c)の結果にかかわらない）。他のServer由来のallowで、対象Serverのdeny/askを緩和しない。Native側のdeny/askは解除しない。
+  6. **Hostが追加する規則によるaskのallow化の防止:** 委譲したask（ownEffect=nativeEffect=ask）は、evaluate hookのaction単位の上限（§5.2 G-f）で守られる。その `key` のProfile上の上限はaskなので、Global/Session規則や保存承認がallowを返しても、Freedomはaskに戻す。Managed Policyのaskは、Hostの必須askとして残る（H-2）。非対話実行ではH-4のとおり、人間の承認は保証しない。
+  - **MCP認可用のLedgerは持たない。** 呼出しIDとownEffectを対応付ける仕組み、確認定数、evaluate時のLedger照合は、R0.2.0から廃止した。Gate F-2(c)（MCPのassertの `source.id` とexecute.beforeの呼出しIDの一致）は参考観測として残してよいが、成立条件にはしない。
   - **代表的な衝突の扱い**（Server `a`、`a_b`、Tool名 `b_c`/`c` で同じaction `a_b_c` になる場合）:
 
     | 規則 | 対象 | 結果 |
     | --- | --- | --- |
     | a deny / a_b allow | Server `a` のTool `b_c` | ownEffect deny → 拒否 |
-    | a deny / a_b allow | Server `a_b` のTool `c` | ownEffect allow、nativeEffectはNative順による。Nativeがdenyなら拒否 |
+    | a deny / a_b allow | Server `a_b` のTool `c` | ownEffect allow。nativeEffectは規則の順で決まる。a_bが後ならallow → 委譲、aが後ならdeny → 拒否 |
     | a allow / a_b deny | Server `a_b` のTool `c` | ownEffect deny → 拒否 |
-    | a allow / a_b deny | Server `a` のTool `b_c` | ownEffect allow。Native側でa_bのdenyが勝てば拒否（解除しない） |
-    | a ask / a_b allow | Server `a` のTool `b_c` | 手順6: ledgerによる厳格化が確認済みならask、未確認なら拒否 |
-    | namespace欠落 | 任意 | 拒否 |
+    | a allow / a_b deny | Server `a` のTool `b_c` | ownEffect allow。nativeEffectがdeny（a_bが後）なら拒否、allow（aが後）なら委譲 |
+    | a ask / a_b allow | Server `a` のTool `b_c` | nativeEffectがallow（a_bが後）なら衝突として拒否、ask（aが後）なら委譲 |
+    | a allow / a_b ask（逆方向） | Server `a_b` のTool `c` | nativeEffectがallow（aが後）なら衝突として拒否、ask（a_bが後）なら委譲 |
+    | namespace欠落 | 任意 | 拒否（MCP_IDENTITY_UNAVAILABLE） |
+    | namespace不一致（対応する規則なし） | 任意 | 拒否（MCP_IDENTITY_MISMATCH） |
 
+  - 衝突の拒否は、平坦な名前が重なる呼出しだけに適用される。接頭辞が重ならない通常のMCP（例: `fixture`、`nexus`）はownEffect＝nativeEffectとなり、通常どおり使える。設定例では、接頭辞が重ならないServer名を推奨する。
   - 独自のMCP GatewayやServer固有のAdapterは追加しない。上の手順は、設定に書かれた `server` 名と実行時のnamespaceだけで動き、MCP Server・Toolの追加にコード変更を要しない。
 - **設定上の衝突:** 同じProfile解決結果の中で、異なる `server` が同じ `N(S)` になる場合は設定を無効にする。実在のServer同士が正規化後に衝突するかどうかは、Freedomには分からない（残余リスク）。
 - `rules` に `nexus_*` のような平坦なMCP action名を直接書くことも許容する（Nativeの書式）。ただし、**名前一致のみで、Server identityは保証しない**と文書化する。identityが必要な場合は `mcp` を使う。
@@ -260,15 +279,21 @@ H-15によりNativeの評価器を直接再利用できない。そのため、v
 ### 8.2 Code Mode内の直接fetch
 
 - H-11のとおり、method/headers/bodyを任意に指定できるため、**外部への送信や変更操作になり得る**。通常のWebFetch（GETによる取得）と同じ能力とはみなさない。
-- **判定方法（G-d、S-02）:** 「Code Mode fetchだと分からなければ、通常のWebFetchとみなす」という否定側の推定だけでは、既定denyを保証できない。そこで、**通常のWebFetchであることを肯定的に確認できたものだけを通常扱い**にする。evaluateの `action=="webfetch"` は、次のように分類する。
-  - **通常のWebFetch:** `source.id` が、execute.beforeで記録した `tool=="webfetch"` の呼出しID集合（直接呼出しとCode Mode内のTool呼出しの両方。どちらもGETのみのWebFetch Toolを通る）に含まれ、かつ `metadata` に `method` キーがない。redirect hopは同じ `source.id` で評価される（H-12）。
-  - **Code Mode fetch:** 上記以外すべて。`source.id` がexecute呼出しID集合にある場合、`metadata.method` がある場合、`source` がない・読めない・記録から漏れた場合を含む。
+- **経路の区別（G-d、S-02、F-002）:** 次の6つを区別する。(1) Code Modeが実効的に禁止された経路、(2) Code Modeを使える経路、(3) Code Mode内の直接fetch、(4) 通常のWebFetch Tool（直接呼出し）、(5) Code Mode内からのWebFetch Tool呼出し、(6) 旧設定のresearch.fetch。
+- **「Code Modeが実効的に禁止されている」の定義:** そのAgentの解決済み規則で `execute` の到達可能effectがdenyだけであり、かつGuardがexecute.beforeで `execute` Toolを拒否すること（§5.2 execute.beforeの4。`execute` はassertしないので、拒否はGuardが行う）。設定にdenyが書かれているだけでは足りない。この拒否が実際に効くことは、v0.6.0では既存受入で実証済み、v3 BuildではTask 8（AC-07）で再確認する。再確認がPASSするまで、v3の新しいProfileについて「実効的に禁止」と報告しない（旧設定の判定はv0.6.0の実証済み経路を維持する）。限界として、以前に `execute` を許可していた間に始まり、中断から再開されたCode Mode Runは、hookを再び通らない（H-10、§8.3）。
+- **判定手順（evaluateの `action=="webfetch"`）:**
+  1. **Code Modeが実効的に禁止されたAgent**（旧設定の全Agentを含む）→ 通常のWebFetchとして判定する（Native規則、`webfetch.prefixes`、`registryVerified`、厳格方式のask→deny）。source相関は使わない。
+  2. **Code Modeを使えるAgent:** 次の条件をすべて満たすものだけを通常のWebFetchとする。
+     - `metadata` にown dataの `method` キーがない。
+     - `source.id` が、execute.beforeで記録したWebFetch Toolの呼出し記録にあり、記録のSession・Agentがeventと一致する。
+     - その記録の経路（直接呼出し、またはCode Mode内からのTool呼出し）について、固定Host上でsource相関が確認済みである（確認定数、§10）。
 
-  IDの記録は、setup単位のメモリ上の有界集合（各最大1024、古い順に破棄）とする。記録から漏れた通常のWebFetchは、Code Mode fetchとして扱われる（安全側の誤判定）。
-- **識別が成り立たない場合の実効的な制限（S-02）:** この肯定確認の前提は、Gate F-3で「WebFetch Toolのassert（初回とredirect hop）の `source.id` が、そのTool呼出しIDと一致する」ことが確認されることである。前提が確認できない（FAIL/UNKNOWN）場合は、`codemode.fetch:"deny"`（既定）のAgentのうち、解決済み規則で `execute` がallowに到達するAgentについて、**`webfetch` のevaluateをすべてdenyにする**（通常のWebFetchも含む）。これはProfileの `webfetch` と `execute` の組合せに対する実効的な制限であり、警告や推奨だけで代えない。Code Mode内の他のTool（`read`、MCP等）は止めない。`execute` がdenyのAgentと、`codemode.fetch:"rules"` を明示したAgentには、この制限を適用しない。後者では、Owner許可の範囲としてNativeの `webfetch` 規則に従う。
-- **方針:** `codemode.fetch` が `"deny"`（既定）なら、Code Mode fetchをdenyにする。`"rules"` ならNativeの `webfetch` 規則に従う。ただし、`webfetch.prefixes` がある場合はPrefix検査も適用する。v0.6.0の「Code Mode経由のresearch.fetchは拒否」は、既定denyで維持される。
+     それ以外（source欠落・読めない、記録なし、Ledgerの容量超過やFIFOによる破棄、Session/Agentの不一致、未確認経路、`method` あり）は、すべてCode Mode直接fetchとして `codemode.fetch` に従う（既定deny）。記録の欠落や相関の失敗が、既定denyをallowへ戻すことはない。
+- **WebFetch用の記録（Ledger）:** setup単位のメモリ上の有界集合（最大1024、FIFO）。キーは（sessionID、呼出しID）、値は（Agent、経路）。公開APIの `execute.before` イベントの値だけを使う。これは通常のWebFetchを肯定確認するためだけに使い、MCPの認可には使わない（F-001）。
+- **確認定数:** `WEBFETCH_DIRECT_SOURCE_CONFIRMED`（経路4: 直接GETとredirect hop）と `WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED`（経路5）。どちらも既定false で、Gate F-3でその経路を実測してPASSしたときだけtrueにする。一部の経路のPASSを、別の経路へ広げない。falseの間、Code Modeを使えるAgentでは、その経路の通常のWebFetchも `codemode.fetch`（既定deny）で判定される。これは対象Profileに限った実効的な制限であり、Code Modeが禁止されたAgentや旧設定には影響しない。Code Mode内の他のTool（`read`、MCP等）も止めない。
+- **方針:** `codemode.fetch` が `"deny"`（既定）なら、Code Mode直接fetchをdenyにする。`"rules"` ならNativeの `webfetch` 規則に従う（G-fの上限、Native deny/askの非緩和を含む）。`webfetch.prefixes` がある場合は、どの経路でもPrefix検査を適用する。v0.6.0の「Code Mode経由のresearch.fetchは拒否」は、旧設定ではexecute.beforeでの拒否（経路1）で維持される。
 - **制限の明示:** headers/bodyはmetadataに載らないため、Freedomは**送信内容を制限できない**。`"rules"` を選ぶことは、URL規則に一致する宛先に任意のmethod・本文を送れるという、Ownerの明示的な選択である（設定例に注記）。
-- **`opencode:` URL:** `shell` actionとして評価され、resourceは `opencode api <method> <path>`、保存承認のパターンは `opencode *` になる（H-11）。実際の権限境界は、そのAgentの `shell` 規則がこのresourceをどう評価するかで決まる。shellを広くallowにしたProfileでは、Code Modeから任意methodでHostのAPI（Session・設定等）を呼べることになる。Freedomは追加の制約を加えない。Code Modeを許可するProfileでは、`{"action":"shell","resource":"opencode *","effect":"deny"}`（または `ask`）を明示する書き方を設定例と文書で示す。`execute` はassertしないため、Code Mode内のshellのaskも、通常のshellと同じくNative承認に依存する（非対話ではH-4）。
+- **`opencode:` URL:** `shell` actionとして評価され、resourceは `opencode api <method> <path>`、保存承認のパターンは `opencode *` になる（H-11）。実際の権限境界は、そのAgentの `shell` 規則がこのresourceをどう評価するかで決まる。shellを広くallowにしたProfileでは、Code Modeから任意methodでHostのAPI（Session・設定等）を呼べることになる。Freedomは追加の制約を加えない。Code Modeを許可するProfileでは、Ownerが選べる安全側の設定として、`{"action":"shell","resource":"opencode *","effect":"deny"}` を設定例と文書で示す（§11）。これはProfileの記述であり、製品の固定denyではない。`ask` を選ぶ場合、承認はNative承認に依存する。非対話実行ではH-4によりallow/denyに解決され、保存承認（`opencode *` パターン、H-3）は以後のaskを自動で決着させ得ることを明記する。
 - **redirect:** askは問われない（H-11）。厳格方式のPrefix検査はhopにも適用する。
 
 ### 8.3 中断・再開、設定変更の適用時点
@@ -305,11 +330,20 @@ Native `subagent`、`external_directory`、`execute`、Web、MCPは固定HOLDで
 | Gate | 確認内容 | 不成立時の扱い |
 | --- | --- | --- |
 | F-1 | (a) Global permissionsがFreedom Agentの規則に追加されるか。(b) OpenCode設定の `agents["freedom/kira"]` が `COLLIDED_DISPOSED` を起こすか | (a) 追加されない場合: 「Global規則はFreedom Agentに適用されない。必要なものはProfileに書く」と文書化する。(b) 起こす場合: freedom/*のNative Agent設定は非対応と文書化し、設定はFreedom `policy` に一本化する（理由の分かる固定ログを出す） |
-| F-2 | (a) Fixture MCP Toolのexecute.beforeで、`info.options.namespace` が直接呼出しとCode Mode内部呼出しの両方で得られるか。(b) Tool一覧のaction名がH-5の正規化と一致するか。(c) MCP Toolのassertのevaluateで、`source.id` がそのexecute.beforeの呼出しIDと一致するか | (a) 得られない経路では、`mcp` 規則のTool呼出しを拒否する（Fail-Closed）。他機能は継続。(c) 不成立なら、§6.2手順6の衝突（ask対他Serverのallow）を拒否とする |
-| F-3 | Code Modeの `fetch` で、GET、POST（body付き）、redirect（302で別URLへ）の3経路を実行し、各evaluateの `source.id`・`metadata.method`・hop時のhook呼出しを記録する。あわせて、WebFetch Tool（直接）のGETとredirectで、`source.id` がTool呼出しIDと一致するかを記録する | WebFetch Toolの `source.id` の一致が確認できない（FAIL/UNKNOWN）場合は、§8.2の実効的な制限（`execute` allowかつ `codemode.fetch:"deny"` のAgentでは `webfetch` を全deny）を有効にする。Code Mode内の他のToolは継続 |
-| F-4 | 上の(i)〜(v)。assert非経由Tool（`opencode_session_search`）で、拒否Fixtureの構成と成功の対照の構成を比較する | (iv)の拒否が成立しない（(v)で実行・副作用が起きる）場合はBLOCKEDとし、停止してOwner判断（§17） |
+| F-2 | (a) Fixture MCP Toolのexecute.beforeで、`info.options.namespace` が直接呼出しとCode Mode内部呼出しの両方で得られるか。(b) Tool一覧のaction名がH-5の正規化と一致するか。(c)（参考観測。F-001により成立条件ではない）MCP Toolのassertのevaluateで、`source.id` がそのexecute.beforeの呼出しIDと一致するか | (a) 得られない経路では、`mcp` 規則の対象となるTool呼出しを拒否する（Fail-Closed）。他機能は継続。(b) 不一致なら、`mcp` 規則の投影が効かないため該当Toolを拒否し、Owner判断事項として報告する。(c) 結果にかかわらず設計は変わらない（ask/allowの衝突は常に拒否） |
+| F-3 | 次の各経路で、evaluateの `source.id`・`metadata.method`・execute.beforeの呼出しID・redirect hopの相関を記録し、Web Mockで実際の通信を確認する: (4a) WebFetch Toolの直接GET、(4b) WebFetch Toolのredirect、(3a) Code Mode直接fetchのGET、(3b) 同POST（body付き）、(3c) 同redirect、(5) Code Mode内からのWebFetch Tool | (4a)(4b)の両方がPASSのときだけ `WEBFETCH_DIRECT_SOURCE_CONFIRMED` をtrue、(5)がPASSのときだけ `WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED` をtrueにする。それ以外はfalseのままで、Code Modeを使えるAgentの該当経路は既定denyになる（§8.2）。(3a)〜(3c)で `metadata.method` か未記録の `source.id` が観測されなければ、Code Mode直接fetchが通常扱いされる経路がないことを確認できないので、該当Agentの `webfetch` は全経路で `codemode.fetch` に従う |
+| F-4 | 上の(i)〜(v)。assert非経由Tool（`opencode_session_search`）と `execute` で、拒否Fixtureの構成と成功の対照の構成を比較する | §10.1のとおり |
 
-Gateの結果は、実装計画に戻して反映する。不成立の経路だけを限定停止（Fail-Closed）し、無関係な機能は継続する。F-2(c)とF-3の結果は、製品内の確認定数 `MCP_SOURCE_CORRELATION_CONFIRMED`・`WEBFETCH_SOURCE_CONFIRMED`（`src/guard/gates.ts`。`G3_CONFIRMED` と同じ方式で、既定false）に反映する。定数をtrueにしてよいのは、証跡でPASSのときだけとする。falseの間は、§6.2手順6と§8.2のFail-Closedが効く。
+Gateの結果は、実装計画に戻して反映する。不成立の経路だけを限定停止（Fail-Closed）し、無関係な機能は継続する。F-3の結果は、製品内の確認定数 `WEBFETCH_DIRECT_SOURCE_CONFIRMED`・`WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED`（`src/guard/gates.ts`。`G3_CONFIRMED` と同じ方式で、既定false）に、経路ごとに反映する。定数をtrueにしてよいのは、その経路の証跡がPASSのときだけとする。MCPについては確認定数を持たない（F-001）。
+
+### 10.1 Runtime受入の境界（F-004）
+
+- **PASS:** 確認したHost・Tool・呼出し経路の範囲でだけ、後続作業を続ける。観測していない経路へ保証を広げない。
+- **FAIL:** 拒否Fixtureが実際に拒否したのにTool本体が実行された場合、または未承認の副作用を観測した場合は、実装・受入を停止し、実測の証拠と影響範囲をOwnerに報告する。採択済みの認可方式を無断で変えない。
+- **UNKNOWN / BLOCKED / NOT_RUN:** 安全に独立した静的実装（Task 1〜7、Task 9の文書）は続けてよい。対象のRuntime経路は受入未成立として扱い、Guardによる拒否が保証されているとは表示しない。その経路の公開・実利用を可能と判定しない。実際のFAILとは区別して記録する。
+- **隔離:** 既存Harness（`runner.sh` の `env -i`、専用HOME/XDG/TMPDIR、pidfileによる停止、loopbackのMock）の責務は、プロセス環境とファイルの分離までである。外部ネットワークの遮断は、Harnessとは別の既存の隔離環境の責務とする。`env -i`、専用TMPDIR、loopbackのMockだけでは遮断の証拠にならない。既存の安全な隔離環境を使えない場合、Runtime GateとTask 8はBLOCKEDとする。新しい隔離基盤の開発、OS・Firewall設定の変更は、計画に加えない。
+- **固定Toolchain:** Runtime試験は、固定のBun 1.4.5を含む§7の固定Toolchainで行う。過去のToolchain例外は引き継がない。固定版が使えない場合は、そのRuntime試験をBLOCKEDとする（2026-12-16時点の観測では、作業環境のBunは1.4.2。実装時の確認事項）。
+- 現時点の結果はすべてNOT_RUN。
 
 ## 11. 全8 Agentの設定例（代表）
 
@@ -334,7 +368,12 @@ Gateの結果は、実装計画に戻して反映する。不成立の経路だ�
                  { "action": "todowrite", "resource": "*", "effect": "allow" },
                  { "action": "external_directory", "resource": "*", "effect": "ask" },
                  { "action": "subagent", "resource": "*", "effect": "allow" },
-                 { "action": "execute", "resource": "*", "effect": "allow" } ],
+                 { "action": "execute", "resource": "*", "effect": "allow" },
+                 // Code Modeを許可するProfileでの安全側の選択（製品の固定denyではない）。
+                 // `opencode:` URLは shell action（resource `opencode api <method> <path>`）で評価されるため、
+                 // 広いshell allow/askのままだと、Code ModeからHost APIへ到達し得る。askにする場合は、
+                 // 非対話実行（H-4）と保存承認（H-3）の影響を受ける。
+                 { "action": "shell", "resource": "opencode *", "effect": "deny" } ],
       "codemode": { "fetch": "deny" } }
     // Personal/Work Portal、書込み系Portal Tool、Cloudflare側Code Modeは未承認: 既定deny（記載しない）
   },
@@ -375,7 +414,16 @@ Server名は例。実際の名前は、設計時点の最新SSOTと実効設定�
 - `reason`（HOLD, ASK_UNAVAILABLE, PROFILE_DENY, PROFILE_CEILING, MCP_PROFILE_DENY, MCP_RULE_CONFLICT, MCP_IDENTITY_MISMATCH, MCP_IDENTITY_UNAVAILABLE, CODEMODE_FETCH_DENIED, RESOURCE_NOT_ALLOWED, ASK_NOT_SUPPORTED, AGENT_UNVERIFIED, UNIDENTIFIED, UNKNOWN_EFFECT, NATIVE_UNCHANGED, NOT_MANAGED, NATIVE_REQUIRED）
 - `disposition`、`applied`、`final_host_effect:"UNKNOWN"`
 
-`observe` はbooleanのみとする。MCP Server/Tool名などの任意文字列は出さない。受入でidentityの照合結果を確かめる場合は、既存のテスト専用Observer（`makeEvaluateTestObserver` と同じ方式で、製品の設定からは有効にできないもの）を使う。永続ストアや新しいAPIは作らない。
+`observe` はbooleanのみとする。
+
+**ログ契約（F-005）:**
+
+- 出力は上の固定語彙だけとする。設定由来の文字列（Profile名、MCP Server/Tool名、resourceパターン）、秘密情報、Toolの入力、URL、Credentialは出さない。新しい `reason` を足す場合は、この一覧と実装計画を同時に更新する。
+- Freedomは最終的なHostの判定を知らないため、`final_host_effect` は常に `"UNKNOWN"` とする。
+- ログの出力・整形・書込みの失敗は、認可の判定を変えない。失敗時も、判定済みのdeny/askはそのまま適用し、allowへ緩めない。
+- 既存の `server.ts` の観測ログ（evaluate/execute.before）を、新しいDecision型（Task 5）の固定語彙に合わせて更新する。
+
+受入でidentityの照合結果を確かめる場合は、既存のテスト専用Observer（`makeEvaluateTestObserver` と同じ方式で、製品の設定からは有効にできないもの）を使う。永続ストアや新しいAPIは作らない。
 
 ## 14. 受入条件（代表経路）
 
@@ -383,11 +431,11 @@ Server名は例。実際の名前は、設計時点の最新SSOTと実効設定�
 | --- | --- |
 | AC-01 | **主要受入:** 隔離Harnessで、Freedomのコードを変更せずにFixture MCP Serverを新規に追加し、設定だけで許可（成功）と拒否（GUARD_BLOCKED/非表示）を切り替えられる。identityの照合結果を観測できる |
 | AC-02 | Profileの切替で許可/拒否が変わる。Primary SessionとNative Child Session（subagent）の両方で意図した規則が適用される |
-| AC-03 | 旧設定のgolden等価（§4）。`policy` なしでv0.6.0の既存Unit/Integrationテストが全て通る。既定で権限が広がらない |
+| AC-03 | 旧設定のgolden等価（§4）。`policy` なしでv0.6.0の既存Unit/Integrationテストが全て通る。既定で権限が広がらない。旧WebFetch互換（F-002）: Erica（旧設定）の許可URLへの直接WebFetchが、source欠落でも成功する。Code Mode経由のresearch.fetchは拒否。`registryVerified=false`、厳格Prefix外、不正URLは拒否。Native deny/askを緩和しない。拒否時のエラー結果はv0.6.0と同等 |
 | AC-04 | 無効な設定（循環、未知Profile、`permissions`と`policy`の併存、不正effect、予約名の再定義、正規化衝突）では何も登録されない |
-| AC-05 | assert非経由Toolのask→拒否、deny→非表示かつ拒否、allow→成功。assertするToolのask→Native承認（対話実行のMock） |
-| AC-06 | MCP namespaceの不一致・欠落で拒否。§6.2の衝突（a deny/a_b allow、a allow/a_b deny、a ask/a_b allow）で、対象Serverのdeny/askが他Serverのallowで緩和されない。正規化衝突の設定は無効。通常の新規MCP追加の成功対照 |
-| AC-07 | Code Mode: execute deny→無効、execute allow＋内部Tool deny→内部が拒否、fetch（GET・POST・redirect）が既定でdeny、`"rules"` で許可、厳格Prefix外のredirect hopは拒否、通常のWebFetch Toolは（F-3が成立する場合）通常どおり判定。F-3不成立時は§8.2の実効的な制限が効く |
+| AC-05 | assert非経由Toolのask→拒否、deny→非表示かつ拒否、allow→成功。assertするToolのask→Native承認（対話実行のMock）。`write`/`patch` は、`info` 欠落時も `edit` の規則で判定される |
+| AC-06 | MCP namespaceの不一致・欠落で拒否。§6.2の衝突表（a deny/a_b allow、a allow/a_b deny、a ask/a_b allow、a allow/a_b ask）が表のとおりに決まり、ask対allowは常に `MCP_RULE_CONFLICT` で拒否される（Ledgerやsource相関で許可に変わらない）。規則の記述順を入れ替えても結果が変わらない。対象Serverのdeny/askが他Serverのallowで緩和されない。委譲したaskを、Hostが追加したallow規則でallowにできない（G-f）。正規化衝突の設定は無効。通常の新規MCP追加（設定だけ）の成功対照 |
+| AC-07 | Code Mode（§8.2の6経路）: execute deny→`execute` Toolが本体実行前に拒否される（v3 Profileでの「実効的に禁止」の再確認）、execute deny＋通常のWebFetch→通常どおり判定、execute allow＋内部Tool deny→内部が拒否、Code Mode直接fetch（GET・POST・redirect）が既定でdeny、`"rules"` で許可、厳格Prefix外のURL・redirect hopは拒否。execute allowのAgentで、通常のWebFetch Tool・Code Mode内のWebFetch Toolは、対応する確認定数がtrueの場合だけ通常どおり判定し、falseの場合とsource欠落・Ledgerの欠落/容量超過/不一致の場合は `codemode.fetch` に従う。どの経路でもNative deny/askを緩和しない |
 | AC-08 | HOLD: Profileで `freedom_prepare_session` をallowにしても拒否。`G3_CONFIRMED=false` |
 | AC-09 | 8 Agentの設定例（§11）で、各1シナリオの代表的な成功と拒否（Erica: Web/MCP調査、Meyrin: 探索、Andrew: レビュー、Athrun: 設計、Kira: 実装・テスト、Mu: 読取り診断、Lacus/Cagalli: 調査系）。全組合せは要求しない |
 | AC-10 | Unit/Typecheck/Build/Integration（skipなし）/Package検証、tgzの実物確認とSHA-256の記録 |
@@ -402,9 +450,10 @@ Server名は例。実際の名前は、設計時点の最新SSOTと実効設定�
 | Native投影規則 | Hostが評価する（Freedomの支配外の合成を含む） | Global/Session/Managed/保存承認との合成結果はHostが決める。F-1の結果次第で、Global規則が付かない |
 | action単位の上限（G-f） | Host追加規則によるaction単位の拡大（新しいaction、ask→allow）を防ぐ | **resource単位の認可は保証しない。** 同じaction内のresourceの拡大（例: Profileでは一部のpathだけを許可しているのに、Global/Session規則が別のpath・URL・shellコマンドを許可する）は防がない。resource判定はNativeとHost/Portal/IAM/OS/ネットワークの責務 |
 | resource/Server単位の追加強制 | 厳格URL Prefix（§7.1）と、`mcp` 規則のServer別effect解決（§6.2）に限る | それ以外のresource保護（機密ファイル、外部送信先）は#15の範囲で、v3では追加しない |
-| MCP規則の衝突 | 対象Serverのdeny/askを他Serverのallowで緩和しない | ask対allowの衝突は、F-2(c)が不成立なら拒否になる。他Serverのdenyが勝つ場合、対象Serverでallowと書いても拒否される（安全側） |
-| Code Mode fetchの識別 | 肯定確認できない `webfetch` はCode Mode fetchとして扱う | F-3が不成立だと、Code Modeを許可したAgentでは通常のWebFetchも止まる（実用上の制約） |
-| `opencode:` URL | shell規則による | shellを広くallowにすると、Code ModeからHost APIに到達できる。`opencode *` の明示的なdeny/askが必要 |
+| MCP規則の衝突 | 対象Serverのdeny/askを他Serverのallowで緩和しない（§6.2の固定表） | ask対allowの衝突は、F-2の結果にかかわらず常に拒否になる（F-001）。他Serverのdenyが勝つ場合、対象Serverでallowと書いても拒否される（安全側）。対処はServer名・接頭辞の調整など設定側で行う |
+| Code Mode fetchの識別 | Code Modeを使えるAgentでは、肯定確認できない `webfetch` をCode Mode fetchとして扱う | 経路ごとの確認定数がfalseの間、Code Modeを許可したAgentでは、その経路の通常のWebFetchも止まる（実用上の制約）。Code Modeが実効的に禁止されたAgentと旧設定には影響しない。Ledgerはメモリ上の有界集合で、欠落・破棄は拒否側にだけ働く |
+| `write`/`patch` のkey | `info` があれば公開の `options.permission`、なければ固定の互換表（write→edit、patch→edit） | Hostが将来、別の名前の編集Toolを追加した場合、互換表にないToolはTool名で判定される（未定義のactionは既定ask→assert非経由ならdeny） |
+| `opencode:` URL | shell規則による | shellを広くallowにすると、Code ModeからHost APIに到達できる。`opencode *` の明示的なdeny/askが必要（Ownerが選ぶ設定。§11）。askは非対話実行と保存承認の影響を受ける |
 | 後段hook | Freedomは自分の判定を適用するだけ | 後に登録されたPluginがtool/input/effectを書き換え、緩和できる（v2 §2から不変） |
 | 非対話のask | 保証しない | H-4によりallow/denyに解決される。人間の承認が必須の無人利用はHOLD |
 | 保存承認 | denyは保存承認より優先 | allow→askへの縮小は、保存済みの承認で決着し得る |
@@ -421,9 +470,10 @@ Issue #5・#14・#15の全完成は前提にしない。実利用する経路で
 ## 16. 変更対象（概要）
 
 - 新規: `src/policy/schema.ts`（v3の解析）、`src/policy/resolve.ts`（継承の線形化と投影）、`src/policy/legacy.ts`（旧設定アダプタ）、`src/policy/match.ts`（互換評価器）、`src/policy/builtin.ts`（組込みProfile）
-- 新規（Gate結果）: `src/guard/gates.ts`（確認定数。既定false）
+- 新規（Gate結果）: `src/guard/gates.ts`（`WEBFETCH_DIRECT_SOURCE_CONFIRMED`・`WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED` の2つだけ。既定false。MCP用の確認定数は持たない）
+- 新規（判定）: `src/guard/decide.ts`（evaluate/execute.beforeの純粋な判定。F-001の衝突表、F-002の経路判定、Decision型）
 - 変更: `src/options.ts`、`src/agents/register.ts`、`src/agents/integrity.ts`、`src/guard/guard.ts`、`src/guard/resolver.ts`、`src/guard/fetch-url.ts`（流用）、`src/server.ts`、`src/agents/specs/*.ts`（Prompt §11.1）
-- 撤去: `src/guard/capabilities.ts` のceiling検査、`src/guard/policy.ts`（legacyとresolveに分割して置換）
+- 撤去（Task 6の一括切替でだけ行う。F-003）: `src/guard/capabilities.ts` のceiling検査、`src/guard/policy.ts`、`src/guard/matrix.ts` の旧エンジン参照。v3から旧Capabilityモデルへの逆変換アダプタは作らない
 - 文書: README、`docs/permission-v3.md`（Schema、移行、dotfiles-ai例、保証範囲）
 - テスト: golden等価、resolve/schemaのUnit、Guardの経路別Unit、隔離Integration（Fixture MCP、Code Mode、Gate F-1〜F-4）
 
@@ -432,5 +482,5 @@ Issue #5・#14・#15の全完成は前提にしない。実利用する経路で
 ## 17. 停止条件
 
 - 今回のCheckpointは設計と実装計画の提示で終了する。次はHuman Ownerの実装判断。
-- 実装時にGateが不成立でも、§10の限定停止で吸収できる場合は継続する。採択事項の変更が必要な不成立（例: F-4が不成立で、assert非経由Toolの拒否が成り立たない）の場合は、停止してOwnerに判断を求める。
+- 実装時にGateが不成立でも、§10の限定停止で吸収できる場合は継続する。F-4がFAIL（拒否Fixtureなのに本体実行、未承認の副作用）の場合は、§10.1のとおり停止して報告する。UNKNOWN/BLOCKED/NOT_RUNは、静的作業を継続し、Runtime経路を受入未成立として記録する。採択事項の変更が必要な不成立（例: F-4が不成立で、assert非経由Toolの拒否が成り立たない）の場合は、停止してOwnerに判断を求める。
 - Findingゼロ、全Backlogの解消、追加レビューを完了条件にしない。Commit/Push/PR/Release、dotfiles-aiの変更、Portalの変更、Code Modeの実環境有効化、HOLDの解除、Issueの閉鎖は、いずれも別承認。

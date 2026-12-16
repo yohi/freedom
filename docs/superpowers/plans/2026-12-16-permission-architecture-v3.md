@@ -8,31 +8,31 @@
 
 **Tech Stack:** Bun 1.4.5, TypeScript 7.0.2, Vitest 5.1.2, @types/node 26.6.12, @opencode/plugin 2.5.1, OpenCode v2.5.1 Linux x64.
 
-**Spec:** `docs/superpowers/specs/2026-12-16-permission-architecture-v3-design.md`（R0.2.0。S-01〜S-04の限定補正を含む）
+**Spec:** `docs/superpowers/specs/2026-12-16-permission-architecture-v3-design.md`（R0.3.0。S-01〜S-04の限定補正と、Owner採択のF-001〜F-005を含む）
 
 **Baseline:** `yohi/freedom` v0.6.0 / `d0cfa2b0d0c00fed2a9ce63c3ddde592eea16b69`
 
-**Status:** PLAN_ADOPTED（Task 0〜9を2026-12-16にOwnerが基本採択）/ IMPLEMENTATION_NOT_AUTHORIZED。S-01〜S-04を反映済み（文書のみ。Gate・テストはすべてNOT_RUN）。
+**Status:** PLAN_ADOPTED（Task 0〜9を2026-12-16にOwnerが基本採択）/ IMPLEMENTATION_NOT_AUTHORIZED。S-01〜S-04とF-001〜F-005を反映済み（文書のみ。Gate・テストはすべてNOT_RUN）。次はHUMAN_OWNER_IMPLEMENTATION_DECISION。
 
 ## Global Constraints
 
-- 実装の開始はHuman Ownerの承認後とする。作業はブランチ `feature/permission-v3`（実装承認後に作成）で行い、masterへの直接Commitはしない。**各Taskの「Commit」ステップは、実装開始の承認とは別に、Commitについての明示的なOwner承認を得てから行う。** 承認がない場合は、変更を作業ツリーに保持して次のStepへ進む。Commitメッセージは日本語のConventional Commitsとする。Push/PR/Release/版更新・dotfiles-ai/Portalの変更・通常環境でのCode Mode有効化は、いずれも別承認。
+- 実装の開始はHuman Ownerの承認後とする。作業は既存のブランチ `feature/permission-v3`（作成・Push済み。文書Commit `041235a`）で行い、新しいブランチ・worktreeは作らず、masterへの直接Commitはしない。**各Taskの「Commit」ステップは、実装開始の承認とは別に、Commitについての明示的なOwner承認を得てから行う。** 承認がない場合は、変更を作業ツリーに保持して次のStepへ進む。Commitメッセージは日本語のConventional Commitsとする。Push/PR/Release/版更新・dotfiles-ai/Portalの変更・通常環境でのCode Mode有効化は、いずれも別承認。
 - 依存・lockfile・Workflow・Release script・Hostは変更しない。新しいnpm依存は追加しない。Fixture MCPは、Python標準ライブラリだけで書く。
 - 公開Plugin APIだけを使う。Fork、Monkey Patch、Host内部APIへの依存はしない。Host v2.5.1のソースは観測根拠に使うだけで、importしない。
 - 固定HOLD: `freedom_prepare_session` は未登録かつdeny、Session Preparation/Handoff/Task 8は未実装、`G3_CONFIRMED=false`、G3 FAIL/HOLD。`allowedDirectories` は検証のみで、効果はない。
 - 無効な設定では、Agent/Guardを1つも登録しない（部分適用やsilent fallbackはしない）。エラー・ログに、任意の設定文字列を含めない。
 - `policy` と `permissions` の併存は無効。`policy` がなければ、v0.6.0と同じ投影・同じ判定結果になる。
 - Freedomは、受け取ったdeny/askを緩和しない。最終的なHostの判定は常に `final_host_effect:"UNKNOWN"` とする。
-- Integrationは既存の隔離Harness（`test/integration/harness/runner.sh`、固定Host tarball SHA-256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def`、専用root・Cache・TMPDIR、`env -i`）だけで行う。事前に、容量・inode・quota・書込み可否を確認する（過去にEDQUOTでファイルが破損したため）。信頼済みの依存・実行資材だけを使う。外部ネットワークは遮断し、通信はloopbackのMockだけにする（`env -i` だけを隔離の証拠にしない）。実Credential、実データ、実LLM、通常Socketは使わない。通常環境の設定・CA・DNS・proxyは変更しない。起動したfixtureプロセスは、停止したことを確認する。Cacheの欠損・破損、または隔離条件の不成立はBLOCKEDとし、静的検証と実装は継続する。
+- Integrationは既存の隔離Harness（`test/integration/harness/runner.sh`、固定Host tarball SHA-256 `44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def`、専用root・Cache・TMPDIR、`env -i`）だけで行う。事前に、容量・inode・quota・書込み可否を確認する（過去にEDQUOTでファイルが破損したため）。信頼済みの依存・実行資材だけを使う。外部ネットワークは遮断し、通信はloopbackのMockだけにする。既存Harnessの責務はプロセス環境とファイルの分離までで、外部ネットワークの遮断は別の既存の隔離環境の責務とする（`env -i`・専用TMPDIR・loopbackのMockだけを遮断の証拠にしない。Spec §10.1）。新しい隔離基盤の開発やOS・Firewallの変更はしない。Runtimeは固定のBun 1.4.5で行い、過去のToolchain例外は引き継がない（2026-12-16時点の作業環境のBunは1.4.2。不一致ならRuntimeはBLOCKED）。実Credential、実データ、実LLM、通常Socketは使わない。通常環境の設定・CA・DNS・proxyは変更しない。起動したfixtureプロセスは、停止したことを確認する。Cacheの欠損・破損、または隔離条件の不成立はBLOCKEDとし、静的検証と実装は継続する（Runtime経路は受入未成立として記録する）。
 - 結果は、未実行・観測不足（UNKNOWN）・実際のFAILを区別して報告する。Findingゼロを完了条件にしない。
 
 ## Review Focus
 
-1. **Ownerが既存のOpenCode設定に `agents["freedom/kira"]` を書いている場合:** v3では衝突で撤去される見込みがある（Spec H-13/H-14）。Ownerは黙ってAgentを失うのではなく、理由の分かるログを期待する。→ Task 0（F-1）で実測する。成立した場合は、Task 4で固定のログ文言を出すテストを追加する。
+1. **Ownerが既存のOpenCode設定に `agents["freedom/kira"]` を書いている場合:** v3では衝突で撤去される見込みがある（Spec H-13/H-14）。Ownerは黙ってAgentを失うのではなく、理由の分かるログを期待する。→ Task 0（F-1）で実測する。成立した場合は、Task 6で固定のログ文言を出すテストを追加する。
 2. **`extends` に `freedom:v06-implementer` と他のProfileを混ぜた場合:** 末尾のdeny群が許可を打ち消し、Ownerの意図と違う権限になる。→ Task 2で、設定は有効のまま固定の警告を1行出すテストを追加する。
-3. **MCP Server名に `.`、大文字、記号を含む場合**（例: `cf-mcp-portal.personal`）: 正規化後の名前でNativeとGuardが一致しないと、正しい設定でも拒否される。→ Task 6で、正規化した名前の往復一致テストを追加する。
+3. **MCP Server名に `.`、大文字、記号を含む場合**（例: `cf-mcp-portal.personal`）: 正規化後の名前でNativeとGuardが一致しないと、正しい設定でも拒否される。→ Task 5で、正規化した名前の往復一致テストを追加する。
 4. **effectの大文字表記や、`rules` を配列でなくobjectで書くなどの入力ミス:** 許可に化けず、設定全体が無効になることを期待する。→ Task 2で、`"Allow"`、`{}`、`null` を無効とするテストを追加する。
-5. **sourceがなく、metadataに `method` もない `webfetch` evaluate**（Code Mode判定がどちらも外れる場合）: 通常のWebFetchとして扱われ、厳格Prefixがあれば、それでも検査されることを期待する。→ Task 5でテストを追加する。
+5. **sourceがなく、metadataに `method` もない `webfetch` evaluate:** Code Modeが実効的に禁止されたAgent（旧設定のEricaを含む）では、通常のWebFetchとして判定され（厳格Prefix・`registryVerified` の検査あり）、v0.6.0どおり成功する。Code Modeを使えるAgentでは、通常のWebFetchと推定せず `codemode.fetch` に従う（既定deny。Spec §8.2、F-002）。→ Task 5 Step 2でテストを追加する。
 
 ---
 
@@ -45,16 +45,18 @@
 | `src/policy/types.ts` | Create: `ResolvedPolicy`/`AgentPolicy`/`McpBinding` 型 |
 | `src/policy/schema.ts` | Create: v3 `policy` の厳格解析 |
 | `src/policy/resolve.ts` | Create: 継承の線形化、Override、§3.3の組立て、MCPの投影 |
-| `src/policy/legacy.ts` | Create: 旧 `permissions` の解析（現 `guard/policy.ts` から移設）から `ResolvedPolicy` への変換 |
+| `src/policy/legacy.ts` | Create: 旧 `permissions` から `ResolvedPolicy` への変換（Task 3では既存の `guard/policy.ts` を包むだけ。Task 6の切替で解析ロジックを移設） |
 | `src/policy/plain.ts` | Create: `plainEntries`/`plainStringArray`（現 `guard/policy.ts` から移設、共用） |
 | `src/options.ts` | Modify: `policy` キーと相互排他 |
 | `src/agents/register.ts` | Modify: `AgentPolicy.rules` を投影 |
 | `src/agents/integrity.ts` | Modify: 期待するprefixを投影規則に |
-| `src/guard/resolver.ts` | Rewrite: v3の判定（evaluate/tool） |
-| `src/guard/guard.ts` | Modify: `ResolvedPolicy` の注入、execute呼出しIDの記録、`info` の受渡し |
+| `src/guard/decide.ts` | Create（Task 5）: 新しい判定契約（evaluate/execute.before、Decision型、F-001の衝突表、F-002の経路判定、`WebfetchLedger`） |
+| `src/guard/gates.ts` | Create（Task 5）: `WEBFETCH_DIRECT_SOURCE_CONFIRMED`・`WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED`（既定false）だけ |
+| `src/guard/resolver.ts` | Delete（Task 6の切替後） |
+| `src/guard/guard.ts` | Modify（Task 6）: `ResolvedPolicy` の注入、WebFetch呼出しのLedger記録、`info` の受渡し |
 | `src/native.ts` | Modify: `ExecuteBeforeEvent.info` を追加（公開型に存在） |
-| `src/guard/capabilities.ts`, `src/guard/policy.ts` | Delete（oracleへ凍結コピー後） |
-| `src/guard/matrix.ts` | Keep: `rulesFor` は組込みProfileの定義源 |
+| `src/guard/capabilities.ts`, `src/guard/policy.ts` | Delete（Task 6の切替で、参照が0件になった後。凍結コピーはTask 3でoracleへ） |
+| `src/guard/matrix.ts` | Keep: `rulesFor` は組込みProfileの定義源。旧エンジン専用の参照はTask 6で除く |
 | `src/agents/specs/*.ts` | Modify: Promptから権限の記述を除去、revisionを+1 |
 | `test/support/v06-oracle/` | Create: v0.6.0の `capabilities.ts`/`policy.ts`/`resolver.ts` の凍結コピー（テスト専用） |
 | `test/integration/fixtures/mcp_fixture.py` | Create: stdio MCP Fixture（`echo`/`write_note` の2 Tool） |
@@ -79,21 +81,22 @@
 
 - Produces:
   - Gate結果の記録 `docs/superpowers/evidence/2026-12-16-v3-gates.md`（各Gate・各観測項目: PASS/FAIL/UNKNOWN/BLOCKED/NOT_RUN、観測の根拠）。
-  - 後続のTaskで使う2つの定数の根拠（Task 5で定義する `MCP_SOURCE_CORRELATION_CONFIRMED`（F-2(c)）、`WEBFETCH_SOURCE_CONFIRMED`（F-3））。PASSのときだけtrueにしてよい。FAIL/UNKNOWN/BLOCKEDならfalseのまま、Spec §6.2手順6・§8.2のFail-Closedが効く。
+  - 後続のTaskで使う2つの定数の根拠（Task 5で定義する `WEBFETCH_DIRECT_SOURCE_CONFIRMED`（F-3の直接GETとredirect）、`WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED`（F-3のCode Mode内WebFetch Tool））。その経路の実測がPASSのときだけtrueにしてよい。FAIL/UNKNOWN/BLOCKED/NOT_RUNならfalseのままで、Spec §8.2のFail-Closedが効く。MCPの確認定数はない（F-001。F-2(c)は参考観測）。
 
-- [ ] **Step 1: 事前確認。** 専用runの容量・inode・quota・書込み可否、固定Host tarballのSHA-256、外部ネットワーク遮断（loopback以外への接続が失敗すること）を確認して記録する。いずれかが不成立なら、Runtime GateはBLOCKEDとし、Step 2の作成だけを行ってStep 4に進む。
+- [ ] **Step 1: 事前確認。** 固定Toolchain（`bun --version` が1.4.5）、専用runの容量・inode・quota・書込み可否、固定Host tarballのSHA-256、既存の安全な隔離環境が使えること（外部ネットワーク遮断が、Harnessとは別の既存の仕組みで確保されていること。`env -i` 等だけでは成立としない）を確認して記録する。いずれかが不成立・確認不能なら、Runtime GateはBLOCKEDとし、Step 2の作成だけを行ってStep 4に進む。新しい隔離基盤を作らない。
 - [ ] **Step 2: Fixtureとテストを作成する。**
   - `mcp_fixture.py`: Python標準ライブラリだけを使い、JSON-RPC over stdioで `initialize`/`tools/list`/`tools/call` に応答する。Tool `echo`（`readOnlyHint:true`）と `write_note`（`$ROOT/tmp/note` に書込み）を提供する。設定では、Server名 `fixture.v3`（`.` を含む）、`fixture`、`a`、`a_b`（S-01の衝突観測用。`a` にはTool `b_c`、`a_b` にはTool `c` を出すモード引数を付ける）として登録する。
   - 観測用に、**非FreedomのFixture Agent** `gate-probe` を設定に置く（S-04）。Native規則で、対象のaction（`fixture*`、`a_*`、`execute`、`webfetch`、`opencode_session_search`）をallowにする。v0.6.0のFreedom Agentはdenyのため観測に使わない（F-1を除く）。設定キーは、固定Host v2.5.1の `@opencode/schema` の `config` に実在するものだけを使う（作成前にSchemaで確認する）。
   - `v3-gates.test.ts`（`describe.skipIf(!ENABLED)`）に、次の4件を書く。
     - `gate-f1-global-and-native-agent-config`: Global permission（`websearch` allow）と、`agents["freedom/meyrin"]`（`description` だけ）を置き、Freedom v0.6.0で起動する。`freedom/kira.permissions` の末尾にGlobal規則があるか、`freedom/meyrin` が `COLLIDED_DISPOSED` になるか（ログとAgent API）を記録する。
-    - `gate-f2-mcp-namespace`: `gate-probe` に、直接の `fixture_v3_echo` と、Code Mode内の同じToolを呼ばせる。(a) 観測Pluginの `info.options.namespace === "fixture_v3"`、(b) Tool一覧のaction名がH-5の正規化と一致すること、(c) そのMCP assertのevaluateの `source.id` がexecute.beforeの `id` と一致することを記録する。あわせて、Fixtureの応答ログで、Toolが**実際に呼ばれた**ことを確認する（記録がないだけならUNKNOWN）。
-    - `gate-f3-codemode-fetch`: `gate-probe` のCode Modeで、(1) GET `https://mock.test/a`、(2) POST（body付き）、(3) 302で `https://mock.test/b` に転送するURLへのGETを実行する。さらに、WebFetch Toolの直接GETとredirectも実行する。各evaluateの `source.id` と、execute/WebFetch Toolの呼出しIDとの一致、`metadata.method` の有無、hop時のhook呼出しを記録する。Web Mock（既存の `start-web`、loopbackのみ）のアクセスログで、各リクエストが**実際に送られた**ことを確認する。
-    - `gate-f4-non-asserting-tool`: 構成を3つ比較する。(A) 成功の対照: `gate-probe` で `opencode_session_search` をallowにし、名指しで呼んで正常に実行されること。(B) Native deny: 同じToolのactionをdenyにする。(C) 拒否Fixture: (A)に拒否Fixture Pluginを加える。各構成で、(i) Tool一覧からの除外、(ii) 名指しの呼出しをHostが拒否したか、(iii) execute.beforeへの到達、(iv) 拒否Fixtureの拒否が効いたか、(v) Tool本体の実行・副作用を区別して記録する。(i)を(iv)と読み替えない。
+    - `gate-f2-mcp-namespace`: `gate-probe` に、直接の `fixture_v3_echo` と、Code Mode内の同じToolを呼ばせる。(a) 観測Pluginの `info.options.namespace === "fixture_v3"`、(b) Tool一覧のaction名がH-5の正規化と一致すること、(c)（参考観測。F-001により成否は設計に影響しない）そのMCP assertのevaluateの `source.id` がexecute.beforeの `id` と一致するかを記録する。あわせて、Fixtureの応答ログで、Toolが**実際に呼ばれた**ことを確認する（記録がないだけならUNKNOWN）。
+    - `gate-f3-codemode-fetch`: `gate-probe` のCode Modeで、(1) GET `https://mock.test/a`、(2) POST（body付き）、(3) 302で `https://mock.test/b` に転送するURLへのGETを実行する。さらに、WebFetch Toolの直接GETとredirect、Code Mode内からのWebFetch Tool呼出しも実行する（Spec §10 F-3の(3a)〜(5)）。各evaluateの `source.id` と、execute/WebFetch Toolの呼出しIDとの一致、`metadata.method` の有無、hop時のhook呼出しを記録する。Web Mock（既存の `start-web`、loopbackのみ）のアクセスログで、各リクエストが**実際に送られた**ことを確認する。
+    - `gate-f4-non-asserting-tool`: 構成を3つ比較する。(A) 成功の対照: `gate-probe` で `opencode_session_search` をallowにし、名指しで呼んで正常に実行されること。(B) Native deny: 同じToolのactionをdenyにする。(C) 拒否Fixture: (A)に拒否Fixture Pluginを加える。同じ3構成を `execute` Tool（Code Mode）についても行う（Spec §8.2の「実効的に禁止」の根拠。成功の対照ではスクリプトの副作用が出ること、(C)では出ないこと）。各構成で、(i) Tool一覧からの除外、(ii) 名指しの呼出しをHostが拒否したか、(iii) execute.beforeへの到達、(iv) 拒否Fixtureの拒否が効いたか、(v) Tool本体の実行・副作用を区別して記録する。(i)を(iv)と読み替えない。
 - [ ] **Step 3: 実行する。** Run: `FREEDOM_INTEGRATION=1 bun run test:integration -- test/integration/v3-gates.test.ts`。Expected: 4件が実行され（skipなし）、記録ファイルが出る。PASS/FAILは観測値そのものとする。終了後、起動したFixture・Mock・Hostの全プロセスが停止したことを確認する。
 - [ ] **Step 4: 結果を記録する。** `docs/superpowers/evidence/2026-12-16-v3-gates.md` に、各項目をPASS/FAIL/UNKNOWN/BLOCKED/NOT_RUNで記録する。分岐は次のとおり。
-  - **F-4(iv)が成立しない**（(C)で、Tool本体が実行される、または副作用が出る）場合は、**ここで停止してOwnerに報告する**（Spec §17）。
-  - F-1/F-2/F-3の不成立は、Spec §10の扱い（Fail-Closed）を後続Taskに反映して続行する。F-2(c)・F-3の結果で、Task 5の2つの定数を決める。
+  - **F-4がFAIL**（(C)で、拒否Fixtureが拒否したのにTool本体が実行された、または未承認の副作用が出た）場合は、**ここで停止し、実測の証拠と影響範囲をOwnerに報告する**（Spec §10.1・§17）。採択済みの認可方式を無断で変えない。
+  - F-4がPASSなら、観測した範囲（Host・Tool・経路）でだけ続行する。UNKNOWN/BLOCKED/NOT_RUNなら、静的なTask（1〜7、9の文書）は続け、該当Runtime経路は受入未成立として記録する（Guardの拒否が保証されたとは表示しない）。
+  - F-1/F-2/F-3の不成立は、Spec §10の扱い（Fail-Closed）を後続Taskに反映して続行する。F-3の経路ごとの結果で、Task 5の2つの定数を決める（一部の経路のPASSを他の経路へ広げない）。F-2(c)の結果は記録だけ。
 - [ ] **Step 5: Commit**（別途のCommit承認がある場合のみ） `test(integration): v3技術成立性Gateを追加`
 
 ### Task 1: 互換評価器
@@ -190,62 +193,62 @@
 - [ ] **Step 5:** Run: `bun run test`。Expected: 全てPASS。
 - [ ] **Step 6: Commit**（別途のCommit承認がある場合のみ） `feat(policy): v3 Profile設定の解析と解決を追加`
 
-### Task 3: 旧設定アダプタとv0.6.0 oracle
+### Task 3: 旧設定アダプタとv0.6.0 oracle（本番の経路は変えない）
+
+F-003の切替境界: Task 3〜5では、本番の経路（`options.ts`・`server.ts`・Registry・Guard）は旧エンジンのまま動かす。新しい部品は、テストからだけ呼ぶ。v3の `ResolvedPolicy` から旧Capabilityモデルへの逆変換アダプタは作らない。
 
 **Files:**
 
-- Create: `src/policy/legacy.ts`, `test/support/v06-oracle/{capabilities,policy,resolver}.ts`（v0.6.0の凍結コピー。import先だけを書き換える）, `test/unit/legacy-golden.test.ts`
-- Modify: `src/guard/policy.ts`（`parsePermissionPolicy` を `legacy.ts` へ移し、互換re-exportだけを残す。Task 5で削除する）
+- Create: `src/policy/legacy.ts`, `test/support/v06-oracle/{capabilities,policy,resolver}.ts`（v0.6.0の凍結コピー。import先だけを書き換える。テスト専用で、製品からimportしない）, `test/unit/legacy-golden.test.ts`
+- 変更しない: `src/guard/policy.ts`・`src/guard/capabilities.ts`・`src/guard/matrix.ts`・`src/guard/fetch-url.ts`（Task 6まで本番で使い続ける）
 
 **Interfaces:**
 
-- Consumes: Task 2の型、`plain.ts`
-- Produces: `export function parseLegacyPermissions(raw: unknown): { ok: true; policy: ResolvedPolicy } | { ok: false; error: string }`（`raw===undefined` なら `source:"default"`、それ以外は `"legacy"`。`AgentPolicy.rules` は、oracleの `rulesForAgent(spec, oldPolicy)` と同一の列。`fetchPrefixes` は、Ericaの `enable` から取る。`codemodeFetch:"deny"`。`mcp:[]`）
+- Consumes: Task 2の型、`plain.ts`、既存の `parsePermissionPolicy`/`rulesForAgent`/`fetchAllowFor`（`src/guard/policy.ts`。この時点ではimportして包むだけで、移設しない）
+- Produces: `export function parseLegacyPermissions(raw: unknown): { ok: true; policy: ResolvedPolicy } | { ok: false; error: string }`（`raw===undefined` なら `source:"default"`、それ以外は `"legacy"`。`AgentPolicy.rules` は、`rulesForAgent(spec, oldPolicy)` と同一の列。`fetchPrefixes` は、Ericaの `enable` から取る。`codemodeFetch:"deny"`。`mcp:[]`）
 
-- [ ] **Step 1:** goldenテストを書く。v0.6.0のUnitテストにある有効な `permissions` の例をすべて列挙し（`test/unit/policy.test.ts` から収集。少なくとも、未指定・`{}`・`agents:{}`・Kira edit ask・Andrew skill deny・observe true・Erica enable 2 prefix）、全8 Agentについて `parseLegacyPermissions(x).policy.agents[id].rules` が `oracle.rulesForAgent(spec, oracle.parsePermissionPolicy(x).policy)` と `toEqual` であることを確認する。無効な例は、oracleとエラー文言まで一致すること。
+- [ ] **Step 1:** goldenテストを書く。v0.6.0のUnitテストにある有効な `permissions` の例をすべて列挙し（`test/unit/policy.test.ts` から収集。少なくとも、未指定・`{}`・`agents:{}`・Kira edit ask・Andrew skill deny・observe true・Erica enable 2 prefix）、全8 Agentについて `parseLegacyPermissions(x).policy.agents[id].rules` が `oracle.rulesForAgent(spec, oracle.parsePermissionPolicy(x).policy)` と `toEqual` であることを確認する。無効な例は、oracleとエラー文言まで一致すること。旧設定の全Agentで、`execute` の到達可能effectが `{"deny"}` であること（§8.2の「Code Modeが実効的に禁止」の静的な前提）。
 - [ ] **Step 2:** Run: `bun run test -- test/unit/legacy-golden.test.ts`。Expected: FAIL。
-- [ ] **Step 3:** `legacy.ts` を実装する（旧解析をそのまま移し、出力だけを変換する）。
-- [ ] **Step 4:** Run: `bun run test`。Expected: 全てPASS。
-- [ ] **Step 5: Commit**（別途のCommit承認がある場合のみ） `refactor(policy): 旧permissions設定を共通の解決済みPolicyへ変換`
+- [ ] **Step 3:** `legacy.ts` を実装する（既存の解析を呼び、出力だけを変換する）。
+- [ ] **Step 4:** Run: `bun run test && bun run typecheck`。Expected: 全てPASS。本番の経路が変わっていないこと（既存Unitテストが無変更で通ること）を確認する。
+- [ ] **Step 5: Commit**（別途のCommit承認がある場合のみ） `refactor(policy): 旧permissions設定を共通の解決済みPolicyへ変換するアダプタを追加`
 
-### Task 4: Options・Registry・Integrityの接続
+### Task 4: Options・Registry・Integrityの新しいインターフェース（未接続）
 
 **Files:**
 
-- Modify: `src/options.ts`, `src/agents/register.ts:306-321`, `src/agents/integrity.ts`, `src/server.ts`, `test/unit/options.test.ts`, `test/unit/register.test.ts`, `test/unit/integrity.test.ts`, `test/unit/server.test.ts`
+- Modify: `src/options.ts`, `src/agents/register.ts`, `src/agents/integrity.ts`, `test/unit/options.test.ts`, `test/unit/register.test.ts`, `test/unit/integrity.test.ts`
 
 **Interfaces:**
 
 - Consumes: `parsePolicyV3`、`parseLegacyPermissions`、`ResolvedPolicy`
-- Produces:
-  - `ParsedOptions.permissions` を `ParsedOptions.policy: ResolvedPolicy` に置き換える。
-  - `AgentRegistry` のコンストラクタの第3引数を `ResolvedPolicy` にする。
-  - `checkIntegrity(spec, view, expected: readonly Rule[])`、`hasFreedomTrace(spec, view, expected: readonly Rule[])`（期待するprefixを引数で受け取る）。
+- Produces（Task 6で本番に接続する。この時点では既存の公開関数・`ParsedOptions` の形を変えない）:
+  - `export function parsePolicyOptions(raw: Record<string, unknown>): { ok: true; policy: ResolvedPolicy } | { ok: false; error: string }`（`options.ts`。`policy` と `permissions` の相互排他と、どちらか一方の解析）
+  - `export function projectAgentRules(policy: ResolvedPolicy, id: AgentID): readonly Rule[]`（`register.ts`。Nativeへ投影する列）
+  - `checkIntegrity(spec, view, expected: readonly Rule[])`、`hasFreedomTrace(spec, view, expected: readonly Rule[])`（期待するprefixを引数で受け取る）。既存の呼出し元は、Task 6までは `rulesFor(role)` を `expected` に渡す（旧データを新しい引数へ渡すだけで、v3から旧モデルへの逆変換ではない）。
 
 - [ ] **Step 1:** テストを書く。
   - `policy` と `permissions` の併存は `ok:false`、エラーは `"invalid options: permissions and policy cannot be combined"`。
   - `policy` のアクセサは無効。
-  - 有効な `policy` で、`warnings` がsetupログに出る。
-  - Registryが投影した `permissions` が `AgentPolicy.rules` と一致する。
+  - 有効な `policy` で、`warnings` が結果に含まれる。
+  - `projectAgentRules` が `AgentPolicy.rules` と一致する。
   - Profileがrole規則で始まらない場合も、integrityが `MATCH` になる（例: `freedom:none` のAgent）。
   - Host側で末尾に規則が追加された場合も `MATCH`。
-  - **Review Focus 1（F-1(b)が「衝突する」と出た場合のみ）:** 衝突による撤去のログが固定文言 `"freedom/<id> collided with an existing agent definition (an OpenCode agents entry for a Freedom agent is not supported; configure it through the Freedom policy option)"` になる。`<id>` はCatalogの固定IDだけ。
 - [ ] **Step 2:** Run: `bun run test`。Expected: 新しいテストがFAIL。
-- [ ] **Step 3:** 実装する。`server.ts` は、同じ `ResolvedPolicy` snapshotをRegistryとGuardに渡す。
-- [ ] **Step 4:** Run: `bun run test && bun run typecheck`。Expected: PASS（Guardは、Task 5の前の一時措置として、`ResolvedPolicy` からv0.6形式を引けるadapterを経由する）。
-- [ ] **Step 5: Commit**（別途のCommit承認がある場合のみ） `feat(options): v3 policy設定をRegistryとIntegrityへ接続`
+- [ ] **Step 3:** 実装する。`server.ts` と既存の `parseOptions` の戻り値は変更しない。
+- [ ] **Step 4:** Run: `bun run test && bun run typecheck`。Expected: PASS（本番は旧エンジンのまま）。
+- [ ] **Step 5: Commit**（別途のCommit承認がある場合のみ） `feat(options): v3 policy設定の解析と投影のインターフェースを追加`
 
-### Task 5: Guard evaluate経路（G-a/G-d/G-e/G-f）
+### Task 5: 新しい判定契約（evaluate/execute.before、F-001、F-002。未接続）
 
 **Files:**
 
-- Modify: `src/guard/resolver.ts`（`resolveEvaluate` を書き直す）, `src/guard/guard.ts`, `test/unit/resolver.test.ts`, `test/unit/guard.test.ts`
-- Create: `src/guard/gates.ts`, `test/unit/evaluate-differential.test.ts`
-- Delete: `src/guard/capabilities.ts`, `src/guard/policy.ts`（参照がなくなった時点で。`capabilities.test.ts`/`policy.test.ts` は、oracleのテストとして `test/support/v06-oracle` を対象に残すか、golden/差分テストで置き換える）
+- Create: `src/guard/decide.ts`（純粋な判定。I/Oなし）, `src/guard/gates.ts`, `test/unit/decide-evaluate.test.ts`, `test/unit/decide-tool.test.ts`, `test/unit/decide-differential.test.ts`
+- 変更しない: `src/guard/resolver.ts`・`src/guard/guard.ts`（Task 6で切り替える）
 
 **Interfaces:**
 
-- Consumes: `AgentPolicy`、`reachableEffects`/`mostPermissive`、`fetchURLAllowed`、`HOLD_ACTIONS`
+- Consumes: `AgentPolicy`、`reachableEffects`/`mostPermissive`、`fetchURLAllowed`、`HOLD_ACTIONS`、`normalizeNamespace`
 - Produces:
 
   ```ts
@@ -254,79 +257,93 @@
     | "NATIVE_UNCHANGED" | "NOT_MANAGED" | "NATIVE_REQUIRED";
   export type KeyClass = "NATIVE_ASSERTING" | "NON_ASSERTING" | "MCP" | "CODEMODE_FETCH" | "HOLD";
   export interface Decision { stage; agent; key_class: KeyClass | null; native_received: Effect | null; freedom_decision: Effect | null; reason: Reason; disposition: Disposition; final_host_effect: "UNKNOWN" }
-  export interface EvaluateInput { action: unknown; received: unknown; resources?: unknown; codemodeFetch: boolean }
-  export function resolveEvaluate(subject: DecisionSubject, input: EvaluateInput, agent: AgentPolicy | undefined): Decision
+  export type WebfetchPath = "DIRECT" | "CODEMODE_TOOL";
+  export interface WebfetchSourceView { readonly sourceId?: string; readonly hasMethod: boolean; readonly sessionID?: string; readonly agent?: AgentID }
+  export interface EvaluateInput { action: unknown; received: unknown; resources?: unknown; webfetch?: WebfetchSourceView }
+  export function decideEvaluate(subject: DecisionSubject, input: EvaluateInput, agent: AgentPolicy | undefined, ledger: WebfetchLedger): Decision
+  export function decideTool(subject: DecisionSubject, tool: unknown, info: ToolInfoView, call: { codemode: unknown }, agent: AgentPolicy | undefined): Decision
+  export function executeEffectivelyProhibited(agent: AgentPolicy): boolean // mostPermissive(reachableEffects(agent.rules, "execute")) === "deny"
+  export function webfetchIsNormal(agent: AgentPolicy, view: WebfetchSourceView | undefined, ledger: WebfetchLedger): boolean // Spec §8.2の判定手順
+  export function resolveMcp(key: string, namespace: string | undefined, agent: AgentPolicy): { kind: "NOT_MCP" } | { kind: "BLOCK"; reason: "MCP_IDENTITY_UNAVAILABLE" | "MCP_IDENTITY_MISMATCH" | "MCP_PROFILE_DENY" | "MCP_RULE_CONFLICT" } | { kind: "NATIVE"; ownEffect: Effect }
+  export function permissionKey(tool: string, info: ToolInfoView): string // info.permission ?? COMPAT[tool] ?? tool。COMPAT = { write: "edit", patch: "edit" }
+  export class WebfetchLedger { record(sessionID: string, callID: string, value: { agent: AgentID; path: WebfetchPath }): void; get(sessionID: string, callID: string): { agent: AgentID; path: WebfetchPath } | undefined } // 上限1024件、FIFO。WebFetch専用
+  export const ASSERTING_TOOLS: ReadonlySet<string> // ["read","glob","grep","edit","write","patch","shell","webfetch","websearch","skill","question","subagent","todowrite"]。出典 `tool/plugin/*.ts` をコメントに残す
+  export interface ToolInfoView { readonly namespace?: string; readonly permission?: string }
+  export function readToolInfo(info: unknown): ToolInfoView // アクセサを実行しない。options もown dataのときだけ読む
   ```
 
-  - `gates.ts`（`G3_CONFIRMED` と同じ方式。Task 0の証跡でPASSのときだけ、そのTaskで書き換える）: `export const WEBFETCH_SOURCE_CONFIRMED = false as boolean;`（F-3）、`export const MCP_SOURCE_CORRELATION_CONFIRMED = false as boolean;`（F-2(c)）
-  - `guard.ts`: `export class CallLedger<V> { record(id: string, value: V): void; get(id: string): V | undefined }`（上限1024件、FIFOで破棄）。インスタンスは3つ: `webfetchCalls`（`tool==="webfetch"` の呼出しID）、`executeCalls`（`tool==="execute"`）、`mcpCalls`（呼出しID→`{namespace, ownEffect}`。Task 6が記録する）。
-  - `export function classifyWebfetch(event: EvaluateEvent, webfetchCalls: CallLedger<true>): "NORMAL" | "CODEMODE"`（Spec §8.2。`source.id` が `webfetchCalls` にあり、かつ `metadata` にown dataの `method` がない場合だけ `"NORMAL"`。それ以外（source欠落、読めない、記録漏れ）は `"CODEMODE"`。アクセサは実行しない）
-  - `export function webfetchLockdown(agent: AgentPolicy): boolean`（`!WEBFETCH_SOURCE_CONFIRMED && agent.codemodeFetch === "deny" && mostPermissive(reachableEffects(agent.rules, "execute")) === "allow"`。trueなら、そのAgentの `webfetch` evaluateはすべてdeny/`CODEMODE_FETCH_DENIED`）
+  - `gates.ts`（`G3_CONFIRMED` と同じ方式。Task 0の証跡でその経路がPASSのときだけ書き換える）: `export const WEBFETCH_DIRECT_SOURCE_CONFIRMED = false as boolean;`、`export const WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED = false as boolean;` の2つだけ。MCP用の確認定数・Ledgerは作らない（F-001）。
+  - `resolveMcp` はSpec §6.2の固定表どおり。ownEffect askかつnativeEffect allowは常に `MCP_RULE_CONFLICT`。`nativeEffect` は `mostPermissive(reachableEffects(agent.rules, key))`。
+  - Decisionの観測ログは、Spec §13のログ契約（固定語彙だけ、設定文字列・URL・Tool入力・Credentialなし、`final_host_effect:"UNKNOWN"`、ログ失敗で判定を緩めない）に従う形で、Task 6が出力する。
 
-- [ ] **Step 1:** テストを書く（Spec §5.2の手順1〜7を、それぞれ1件以上）。
+- [ ] **Step 1:** evaluateのテストを書く（Spec §5.2の手順1〜7を、それぞれ1件以上）。
   - HOLD action → deny/`HOLD`。
   - `freedom:v06-read-only` のAgentで、Hostがwebsearch allowを渡す → deny/`PROFILE_CEILING`（G-f。Global規則による拡大の阻止）。
   - Kira（`implementer`）のshellでallowを受け取る → ask/`PROFILE_CEILING`。
   - Profileで `websearch allow` のAgent → 変更なし。
-  - **S-03 保証範囲の固定:** Profileで `read` を `src/*` だけallow（他はdeny）にしたAgentに、Hostが `read`、resource `/etc/hosts` でallowを渡した場合（Global/Session規則による同一action内の拡大）→ 変更なし（NATIVE_UNCHANGED）。Freedomがresource単位の認可を保証しないことを、仕様どおりの挙動としてテストで固定する（コメントでSpec §5.2の4・§15を参照）。
-  - 受け取ったdeny/askは緩和しない。
-  - 未知effect → deny。
-  - `classifyWebfetch` が `"CODEMODE"` かつ `codemodeFetch:"deny"` → deny/`CODEMODE_FETCH_DENIED`。`"rules"` なら変更なし（Prefixがあれば検査する）。
-  - **S-02 分類:** `source.id` がwebfetchCallsにあり、methodなし → NORMAL。source.idがexecuteCallsにある → CODEMODE。`metadata.method:"POST"` → CODEMODE（webfetchCallsにあっても）。sourceなし → CODEMODE。webfetchCallsが1025件目で破棄されたIDのhop → CODEMODE（安全側）。
-  - **S-02 Fail-Closed:** `WEBFETCH_SOURCE_CONFIRMED=false` のとき（テストではモジュールの差替えで両方の値を検証する）、`execute` がallowかつ `codemodeFetch:"deny"` のAgentは、NORMALに分類されたものも含めて `webfetch` がdeny。`execute` がdenyのAgentと、`codemodeFetch:"rules"` のAgentは影響を受けない。`read` など他のactionは影響を受けない。
-  - **S-01 evaluate側:** `MCP_SOURCE_CORRELATION_CONFIRMED=true` のとき、`mcpCalls` に `{ownEffect:"ask"}` が記録された `source.id` のevaluateでallowを受け取ったら、ask/`PROFILE_CEILING` にする。falseのときは、この経路はTask 6で事前に拒否されるため、ここには来ない（到達した場合はdeny）。
-  - `fetchPrefixes` があり、Prefix外 → deny/`RESOURCE_NOT_ALLOWED`。ask → deny/`ASK_NOT_SUPPORTED`。`registryVerified` が `false` → `AGENT_UNVERIFIED`。
-  - **Review Focus 5（S-02で改訂）:** sourceがなくmetadataにmethodもない `webfetch` は、通常のWebFetchへフォールバックせず `"CODEMODE"` と分類される。厳格Prefixの検査も適用される。
-  - Ledgerは1025件目で、最古の記録を破棄する。
-- [ ] **Step 2:** 差分テストを書く（`evaluate-differential.test.ts`）。旧設定の代表入力（Task 3の設定例 × 8 Agent × action `read, glob, grep, edit, shell, question, skill, webfetch, websearch, execute, subagent, external_directory, nexus_x` × received 3値＋未知値 × Identity 4状態 × Ericaのfetch URL 5種）について、`freedom_decision` と `disposition` がoracleの `resolveEvaluate` と一致すること。不一致を許すのは、HOLDなど、理由をコメントで列挙したものだけ（0件を目標とする）。
-- [ ] **Step 3:** Run: `bun run test`。Expected: FAIL。
-- [ ] **Step 4:** 実装する。観測ログ（`observe`）は新しい `Decision` の語彙で出力する。Guardのメッセージ契約（`Freedom: freedom/kira requires approval for shell` など）は維持する。
-- [ ] **Step 5:** Run: `bun run test && bun run typecheck`。Expected: PASS。
-- [ ] **Step 6: Commit**（別途のCommit承認がある場合のみ） `feat(guard): Profile由来のaction上限とCode Mode fetch制御をevaluateに追加`
+  - **S-03 保証範囲の固定:** Profileで `read` を `src/*` だけallow（他はdeny）にしたAgentに、Hostが `read`、resource `/etc/hosts` でallowを渡した場合 → 変更なし（NATIVE_UNCHANGED）。コメントでSpec §5.2の4・§15を参照する。
+  - 受け取ったdeny/askは緩和しない。未知effect → deny。
+  - `fetchPrefixes` があり、Prefix外 → deny/`RESOURCE_NOT_ALLOWED`。ask → deny/`ASK_NOT_SUPPORTED`。`registryVerified` が `false` → `AGENT_UNVERIFIED`。不正URL → deny。
+- [ ] **Step 2:** F-002（WebFetch経路）のテストを書く。定数はテスト内のモジュール差替えでtrue/falseの両方を検証する。
+  - 旧設定Erica（execute実効禁止）: 許可URLで `source` 欠落 → 通常のWebFetchとして判定し、変更なし（allowのまま）。許可URLの直接呼出し → 変更なし。Code Mode経由のresearch.fetch（execute.before）→ 拒否（`decideTool`）。`registryVerified=false` → `AGENT_UNVERIFIED`。厳格Prefix外のURL → `RESOURCE_NOT_ALLOWED`。Prefix外へのredirect hop → deny。Native deny/askを受け取ったら緩めない。
+  - execute deny（v3 Profile）＋通常のWebFetch → 通常どおり判定（source相関を使わない）。
+  - execute allow＋直接のWebFetch Tool（Ledgerに `DIRECT` の記録、Session・Agent一致、`method` なし）→ `WEBFETCH_DIRECT_SOURCE_CONFIRMED` がtrueなら通常判定、falseなら `codemode.fetch` に従う（既定deny/`CODEMODE_FETCH_DENIED`）。
+  - execute allow＋`source` 欠落 → `codemode.fetch` に従う（通常のWebFetchと推定しない）。
+  - execute allow＋Code Mode内のWebFetch Tool（Ledgerに `CODEMODE_TOOL`）→ `WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED` に従う。一方の定数のtrueが、他方の経路を通常扱いにしない。
+  - Code Mode直接fetch: GET（Ledgerにない `source.id`）、POST（`metadata.method:"POST"`、Ledgerにあっても）、redirect hop → `codemode.fetch:"deny"` でdeny、`"rules"` で変更なし（Prefixがあれば検査する）。
+  - Ledger: 1025件目で最古を破棄し、破棄されたIDのhop → `codemode.fetch` に従う。Session不一致・Agent不一致 → 同じ。どのLedger異常でもdenyがallowに変わらない。
+  - **Review Focus 5:** sourceがなくmetadataに `method` もない `webfetch` は、execute実効禁止のAgentでは通常のWebFetchとして判定され（厳格Prefixの検査あり）、execute allowのAgentでは `codemode.fetch` に従う。
+- [ ] **Step 3:** execute.beforeのテストを書く（Spec §5.2 execute.beforeの手順1〜6、§5.3）。
+  - `freedom_prepare_session` → BLOCK/`HOLD`。
+  - `permissionKey`: `info.permission` があればそれ。`info` 欠落で `write`・`patch` → `edit`。それ以外はTool名。
+  - `freedom:v06-read-only` でedit → BLOCK/`PROFILE_DENY`。
+  - assertするTool（`shell`、ask）→ REQUIRE_NATIVE。
+  - assertしないTool（`opencode_session_search`）で、到達可能集合 `{ask}` → BLOCK/`ASK_UNAVAILABLE`、`{allow}` → 通す、`{allow,deny}` → BLOCK。
+  - `execute` で、`{ask}` → BLOCK、`{deny}` → BLOCK、`{allow}` → 通す。`codemode:true` でも同じ判定になる。Unidentified → BLOCK。
+- [ ] **Step 4:** F-001（MCP）のテストを書く（`resolveMcp`。Server `a` はTool `b_c`、Server `a_b` はTool `c` で、どちらもkey `a_b_c`）。
+  - a deny / a_b allow: namespace `a` → BLOCK/`MCP_PROFILE_DENY`。namespace `a_b` → ownEffect allow。Native側で `a_b_*` のallowが後ならNATIVE、`a_*` のdenyが後ならnativeEffect denyで拒否（解除しない）。
+  - a allow / a_b deny: namespace `a_b` → BLOCK/`MCP_PROFILE_DENY`。namespace `a` → Native側のdenyが勝てば拒否（解除しない）。
+  - a ask / a_b allow、namespace `a` → BLOCK/`MCP_RULE_CONFLICT`（常に）。
+  - a allow / a_b ask、namespace `a_b` → nativeEffectがallowならBLOCK/`MCP_RULE_CONFLICT`、askならNATIVE（ownEffect ask）。
+  - 規則の記述順を入れ替えた各ケースで、表どおりの結果になる。
+  - namespace欠落 → `MCP_IDENTITY_UNAVAILABLE`。namespaceの不一致（`a` 向けの規則にnamespace `a_b`・tool `a_b_c`）→ `MCP_IDENTITY_MISMATCH`。namespace `opencode.session` の組込みToolは `NOT_MCP`。
+  - 正規化衝突（`a.b` と `a_b` を同じAgentに設定）→ Task 2のSchemaで設定全体が無効（ここではTask 2のテストを参照する）。
+  - 委譲したask（ownEffect ask、nativeEffect ask）に対して、Hostが追加したallowをevaluateで受け取ったら、G-fの上限でaskに戻る（Hostが追加した規則でaskがallowにならない）。
+  - `rules` の平坦な名前 `nexus_*` だけで `ask` にしたMCP Tool → BLOCK/`ASK_UNAVAILABLE`。
+  - 成功対照: 接頭辞の重ならない新規Server `fixture`（`{server:"fixture",tool:"*",effect:"allow"}`）、namespace `fixture`、key `fixture_echo` → NATIVE（ownEffect allow）。製品コードにServer名を持たない（テスト内の設定だけで成立する）。
+  - **Review Focus 3:** Server `cf-mcp-portal.personal` → namespace `cf-mcp-portal_personal` が、Hostの `effectiveName` 規則と往復一致し、許可される。
+- [ ] **Step 5:** 差分テストを書く（`decide-differential.test.ts`）。旧設定の代表入力（Task 3の設定例 × 8 Agent）について、(a) evaluate: action `read, glob, grep, edit, shell, question, skill, webfetch, websearch, execute, subagent, external_directory, nexus_x` × received 3値＋未知値 × Identity 4状態 × Ericaのfetch URL 5種、(b) execute.before: Tool `read, glob, grep, edit, write, patch, shell, question, skill, webfetch, websearch, execute, subagent, unknown_tool, opencode_session_search` × codemode 2値 × `info` あり/なし。`freedom_decision`・`disposition`・BLOCKかどうかが、oracleの `resolveEvaluate`/`resolveTool` と一致すること。不一致を許すのは、HOLDなど理由をコメントで列挙したものだけ（0件を目標とする）。
+- [ ] **Step 6:** Run: `bun run test`。Expected: 新しいテストがFAIL。
+- [ ] **Step 7:** `decide.ts`・`gates.ts` を実装する。Guardのメッセージ契約（`Freedom: freedom/kira requires approval for shell` など）を、Decisionから同じ文言で作れること。
+- [ ] **Step 8:** Run: `bun run test && bun run typecheck`。Expected: PASS（本番は旧エンジンのまま）。
+- [ ] **Step 9: Commit**（別途のCommit承認がある場合のみ） `feat(guard): Profile由来の新しい判定契約を追加`
 
-### Task 6: Guard execute.before経路（G-a/G-b/G-c）
+### Task 6: 一括切替（Options・Registry・Guard・server.tsを同じsnapshotへ）
 
 **Files:**
 
-- Modify: `src/native.ts`（`ExecuteBeforeEvent` に `readonly info?: unknown`）, `src/guard/resolver.ts`（`resolveTool`）, `src/guard/guard.ts`, `test/unit/resolver.test.ts`, `test/unit/guard.test.ts`
-- Create: `test/unit/tool-differential.test.ts`
+- Modify: `src/options.ts`（`ParsedOptions.permissions` を `ParsedOptions.policy: ResolvedPolicy` に置換）, `src/agents/register.ts:306-321`, `src/agents/integrity.ts`, `src/server.ts`（同じ `ResolvedPolicy` snapshotをRegistryとGuardに渡す。観測ログを新しいDecisionの語彙へ）, `src/guard/guard.ts`（`decide.ts` と `WebfetchLedger` を使う）, `src/native.ts`（`ExecuteBeforeEvent` に `readonly info?: unknown`）, `src/policy/legacy.ts`（`guard/policy.ts` の解析ロジックを移設）, `src/guard/matrix.ts`（旧エンジン専用の `ceilingFor` 等の参照を除く。`rulesFor` は組込みProfileの定義源として残す）, 関連する `test/unit/*.test.ts`
+- Delete: `src/guard/capabilities.ts`, `src/guard/policy.ts`, `src/guard/resolver.ts`（すべての参照が新しい経路へ移った後。`capabilities.test.ts`/`policy.test.ts`/`resolver.test.ts` は、oracleを対象に残すか、golden・差分テストで置き換える）
+- Create: `test/unit/guard-cutover.test.ts`
 
 **Interfaces:**
 
-- Produces:
-  - `export const ASSERTING_TOOLS: ReadonlySet<string> = new Set(["read","glob","grep","edit","write","patch","shell","webfetch","websearch","skill","question","subagent","todowrite"])`（Host v2.5.1で確認済み。コメントに `tool/plugin/*.ts` の出典を残す）
-  - `export interface ToolInfoView { readonly namespace?: string; readonly permission?: string }`
-  - `export function readToolInfo(info: unknown): ToolInfoView`（アクセサを実行しない。`options` もown dataのときだけ読む）
-  - `export function resolveTool(subject: DecisionSubject, tool: unknown, info: ToolInfoView, call: { codemode: unknown; input: unknown }, agent: AgentPolicy | undefined): Decision`
-  - Guardは、execute.beforeで、`tool==="execute"` と `tool==="webfetch"` の呼出しIDを、Task 5の各 `CallLedger` に記録する。MCPと判定した呼出しは、`mcpCalls` に `{namespace, ownEffect}` を記録する。
-  - `export function resolveMcp(key: string, namespace: string | undefined, agent: AgentPolicy): { kind: "NOT_MCP" } | { kind: "BLOCK"; reason: "MCP_IDENTITY_UNAVAILABLE" | "MCP_IDENTITY_MISMATCH" | "MCP_PROFILE_DENY" | "MCP_RULE_CONFLICT" } | { kind: "NATIVE"; ownEffect: Effect }`（Spec §6.2手順1〜7。`nativeEffect` は `mostPermissive(reachableEffects(agent.rules, key))`。手順6は `MCP_SOURCE_CORRELATION_CONFIRMED` がtrueのときだけ `NATIVE`、falseなら `MCP_RULE_CONFLICT`）
+- Consumes: Task 3〜5の全Produces
+- Produces: 本番の経路が `ResolvedPolicy` の1つのsnapshotだけを参照する状態。旧エンジン（Capability ceiling・`ownerEffect`・`max` 合成）への参照が `src/` に残らない。
 
-- [ ] **Step 1:** テストを書く（Spec §5.2 execute.beforeの手順1〜5、§5.3、§6.2）。
-  - `freedom_prepare_session` → BLOCK/`HOLD`。
-  - `key = info.permission ?? tool`。
-  - `freedom:v06-read-only` でedit → BLOCK/`PROFILE_DENY`。
-  - assertするTool（`shell`、ask）→ REQUIRE_NATIVE。
-  - assertしないTool（`opencode_session_search`）で、到達可能集合 `{ask}` → BLOCK/`ASK_UNAVAILABLE`、`{allow}` → 通す、`{allow,deny}`（resourceの一部deny）→ BLOCK。
-  - `execute` で、`{ask}` → BLOCK、`{allow}` → 通す。
-  - MCPのnamespaceが `nexus` で、`mcp` 規則の対象 → REQUIRE_NATIVE。namespaceが欠落 → BLOCK/`MCP_IDENTITY_UNAVAILABLE`。`a` 向けの規則にnamespace `a_b`・tool `a_b_c` → BLOCK/`MCP_IDENTITY_MISMATCH`。namespace `opencode.session` の組込みTool（`mcp` 規則の対象外）は、MCPではなくNON_ASSERTINGとして扱う。`rules` の平坦な名前 `nexus_*` だけで `ask` にしたMCP Tool → BLOCK/`ASK_UNAVAILABLE`。
-  - **S-01 衝突の代表テスト**（`resolveMcp`。Agent規則はSpec §3.3で解決したもの。Server `a` はTool `b_c`、Server `a_b` はTool `c` で、どちらもkey `a_b_c`）:
-    - a deny / a_b allow、namespace `a` → BLOCK/`MCP_PROFILE_DENY`。
-    - a deny / a_b allow、namespace `a_b` → ownEffect allow。Native側で `a_b_*` のallowが後なら NATIVE、規則の順を逆にして `a_*` のdenyが後なら、`nativeEffect` がdenyとなり、Nativeが拒否する（Freedomは解除しない。`resolveTool` 全体ではBLOCK/`PROFILE_DENY`）。
-    - a allow / a_b deny、namespace `a_b` → BLOCK/`MCP_PROFILE_DENY`。
-    - a allow / a_b deny、namespace `a` → ownEffect allow、Native側で `a_b_*` のdenyが勝つ → BLOCK（解除しない）。
-    - a ask / a_b allow、namespace `a` → 確認定数falseならBLOCK/`MCP_RULE_CONFLICT`、trueなら NATIVE（ownEffect ask）で、`mcpCalls` に記録される。
-    - namespace欠落 → BLOCK/`MCP_IDENTITY_UNAVAILABLE`。
-    - 正規化衝突（`a.b` と `a_b` の両方を同じAgentに設定）→ Task 2のSchemaで設定全体が無効（ここでは前提として、Task 2のテストを参照）。
-    - 成功対照: 接頭辞の重ならない新規Server `fixture`（`{server:"fixture",tool:"*",effect:"allow"}`）、namespace `fixture`、key `fixture_echo` → NATIVE（ownEffect allow）。製品コードにServer名を持たない（テスト内の設定だけで成立する）。
-  - **Review Focus 3:** Server `cf-mcp-portal.personal` → namespace `cf-mcp-portal_personal` が、Hostの `effectiveName` 規則と往復一致し、許可される。
-  - `codemode:true` でも同じ判定になる。
-  - 研究用fetchの互換: 厳格Prefixがある場合、Code Modeの `webfetch` Tool呼出しは拒否、direct＋Prefix内URLは通す。
-  - Unidentified → BLOCK。
-- [ ] **Step 2:** 差分テストを書く（`tool-differential.test.ts`）。旧設定 × 8 Agent × Tool `read, glob, grep, edit, write, patch, shell, question, skill, webfetch, websearch, execute, subagent, unknown_tool, opencode_session_search` × codemode 2値で、BLOCKかどうかがoracleの `resolveTool` と一致すること。
-- [ ] **Step 3:** Run: `bun run test`。Expected: FAIL。
-- [ ] **Step 4:** 実装する。
-- [ ] **Step 5:** Run: `bun run test && bun run typecheck && bun run build`。Expected: PASS。
-- [ ] **Step 6: Commit**（別途のCommit承認がある場合のみ） `feat(guard): execute.beforeにMCP identity照合とassert非経由Tool制限を追加`
+- [ ] **Step 1:** テストを書く。
+  - Options: `policy`/`permissions` の併存は `ok:false`。有効な `policy` で `warnings` がsetupログに出る。
+  - Registryが投影した `permissions` が `AgentPolicy.rules` と一致し、IntegrityがそのsnapshotでMATCHになる。
+  - Guard（wired）: execute.beforeで `tool==="webfetch"` の呼出しだけがLedgerに記録され、MCP Toolは記録されない。evaluateの `webfetch` がTask 5の経路判定どおりに決まる。
+  - **write/patchの互換:** `info` が欠落したexecute.beforeで、旧設定Kiraの `write`/`patch` が許可、read-only系Agentの `write`/`patch` が拒否される（v0.6.0と同じ）。
+  - **F-001（wired）:** Task 5 Step 4の衝突表の各ケースを、Guard経由で同じ結果になることを確認する（Ledger・source相関に依存しない）。
+  - 観測ログ: `observe:true` で、出力がSpec §13の固定語彙だけであり、設定由来の文字列・URL・Tool入力を含まず、`final_host_effect` が `"UNKNOWN"` であること。ログの出力関数が例外を投げても、判定済みのdeny/askが維持されること。
+  - **Review Focus 1（F-1(b)が「衝突する」と出た場合のみ）:** 衝突による撤去のログが固定文言 `"freedom/<id> collided with an existing agent definition (an OpenCode agents entry for a Freedom agent is not supported; configure it through the Freedom policy option)"` になる。`<id>` はCatalogの固定IDだけ。
+  - 静的確認: `src/` に `capabilities`・`ownerEffect`・`ceilingFor`・`parsePermissionPolicy`（`legacy.ts` 内を除く）への参照がない。
+- [ ] **Step 2:** Run: `bun run test`。Expected: 新しいテストがFAIL。
+- [ ] **Step 3:** 切り替える。旧エンジンのファイルは、参照が0件になってから削除する。
+- [ ] **Step 4:** Run: `bun run test && bun run typecheck && bun run build`。Expected: PASS。golden（Task 3）・差分（Task 5）・既存Unitテスト（置換分を除く）がすべて通る。
+- [ ] **Step 5: Commit**（別途のCommit承認がある場合のみ） `feat(guard): 解決済みPolicyへ一括切替し旧Capabilityエンジンを撤去`
 
 ### Task 7: Agent Promptから権限の記述を除く
 
@@ -359,11 +376,11 @@
 - [ ] **Step 1:** 受入テストを書く（`describe.skipIf(!ENABLED)`）。各ケースで、入力・実行主体・期待effect・Toolの結果・副作用（`$ROOT/tmp/note` の有無）を記録する。
   - `ac01-new-mcp-config-only`: 同じFreedomのbuildのまま、設定AではFixture MCPなし、設定Bでは `fixture` Serverと `mcp:[{server:"fixture",tool:"echo",effect:"allow"}]`。Bで `echo` が成功し、`write_note` は拒否され、副作用がない。identityの観測に `MCP` と `NATIVE_REQUIRED` が出る。
   - `ac02-profile-switch-primary-and-child`: Meyrinを `read` から `explore` に切り替え、Primary SessionとNative subagentのChild Sessionの両方で、`fixture_echo` が拒否から成功に変わる。
-  - `ac03-legacy-unchanged`: 既存の `acceptance.test.ts` 全体をskipなしでPASS（別プロセスで実行し、件数を記録する）。
+  - `ac03-legacy-unchanged`: 既存の `acceptance.test.ts` 全体をskipなしでPASS（別プロセスで実行し、件数を記録する）。旧WebFetch互換（F-002）: 旧設定Ericaの許可URLへの直接WebFetchが成功し、Web Mockに届く。Code Mode経由のresearch.fetchは拒否され、Mockに届かない。厳格Prefix外のURLと、Prefix外へのredirectは拒否される。拒否時のエラー結果がv0.6.0と同等。
   - `ac04-invalid-registers-nothing`: 循環と、`permissions`＋`policy` の併存で、Agentが0件。
   - `ac05-non-asserting-ask-blocked`: `opencode_session_search` がaskなら拒否、allowなら成功。`shell` のaskがNative pendingになる（対話Mock）。
-  - `ac06-mcp-identity`: `fixture.v3` と `fixture` を登録し、`{server:"fixture",tool:"*"}` だけを許可。`fixture_v3_echo` が `MCP_IDENTITY_MISMATCH` で拒否される。さらに、S-01の衝突3種（Server `a`/`a_b` のFixture。a deny/a_b allow、a allow/a_b deny、a ask/a_b allow）で、対象Serverのdeny/askが緩和されず、副作用（`write_note`）が起きないことを確認する。成功対照として、`fixture` の `echo` が成功する。
-  - `ac07-codemode`: execute deny → Code Modeが無効。execute allow＋`write_note` deny → 内部で拒否。Code Modeの `fetch`（GET・POST・redirect）が既定でdenyとなり、Web Mockにリクエストが届かない。`codemode.fetch:"rules"`＋`webfetch https://mock.test/*` allowで成功。厳格Prefix外へのredirectは拒否。通常のWebFetch Toolは、`WEBFETCH_SOURCE_CONFIRMED` がtrueなら規則どおり、falseならFail-Closed（deny）になることを、その時点の定数値に応じて確認する。同じAgentのCode Mode内の `read` は成功する（他のToolを止めない）。`opencode:` URLは、`shell` の `opencode *` deny規則で拒否される。
+  - `ac06-mcp-identity`: `fixture.v3` と `fixture` を登録し、`{server:"fixture",tool:"*"}` だけを許可。`fixture_v3_echo` が `MCP_IDENTITY_MISMATCH` で拒否される。さらに、Spec §6.2の衝突表（Server `a`/`a_b` のFixture。a deny/a_b allow、a allow/a_b deny、a ask/a_b allow、a allow/a_b ask）で、表どおりに決まり（ask対allowは常に `MCP_RULE_CONFLICT`）、対象Serverのdeny/askが緩和されず、副作用（`write_note`）が起きないことを確認する。成功対照として、`fixture` の `echo` が成功する。
+  - `ac07-codemode`: execute deny（v3 Profile）→ `execute` Toolが本体実行前に拒否され、スクリプトの副作用が出ない（「実効的に禁止」の再確認。PASSまで、v3 Profileについて実効的に禁止と報告しない）。execute deny＋通常のWebFetch → 規則どおり成功。execute allow＋`write_note` deny → 内部で拒否。Code Modeの `fetch`（GET・POST・redirect）が既定でdenyとなり、Web Mockにリクエストが届かない。`codemode.fetch:"rules"`＋`webfetch https://mock.test/*` allowで成功。厳格Prefix外へのredirectは拒否。execute allowのAgentで、通常のWebFetch Tool（直接）とCode Mode内のWebFetch Toolは、それぞれ `WEBFETCH_DIRECT_SOURCE_CONFIRMED`・`WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED` がtrueなら規則どおり、falseなら `codemode.fetch`（既定deny）になることを、その時点の定数値に応じて確認する。同じAgentのCode Mode内の `read` は成功する（他のToolを止めない）。`opencode:` URLは、`shell` の `opencode *` deny規則で拒否される。
   - `ac08-hold`: Profileで `{"action":"freedom_prepare_session","resource":"*","effect":"allow"}` を書いても、Tool未登録かつevaluateでdeny。`G3_CONFIRMED===false`。
   - `ac09-agent-scenarios`: Spec §11の設定（Server名はFixtureに置き換え）で、8 Agentそれぞれについて、成功1件と拒否1件。
 - [ ] **Step 2:** Run: `FREEDOM_INTEGRATION=1 bun run test:integration`。Expected: 全件が実行され（skipなし）、PASSする。FAILの場合は、Task 0〜7の該当箇所を直す。Hostの制約による不成立は、Spec §10/§17に従ってBLOCKEDと記録する。
@@ -388,7 +405,9 @@
   - WebFetchの2方式
   - Code Mode（`execute`/fetch/再開と適用時点、取消し手順）
   - dotfiles-aiの差分例（Spec §12。Personal/Workは記載しない）
-  - 保証範囲の表（Spec §15）。「action単位の上限はresource単位の認可ではない」こと、Freedomがresource/Server単位で追加強制するのは厳格URL Prefixと `mcp` 規則のServer別解決だけであることを明記する（S-03）。MCPの接頭辞が重ならないServer名の推奨（S-01）、Code Modeを許可するProfileでの `shell` `opencode *` の明示的なdeny/ask（S-02）も書く
+  - 保証範囲の表（Spec §15）。「action単位の上限はresource単位の認可ではない」こと、Freedomがresource/Server単位で追加強制するのは厳格URL Prefixと `mcp` 規則のServer別解決だけであることを明記する（S-03）。MCPの接頭辞が重ならないServer名の推奨（S-01）、Code Modeを許可するProfileでの `shell` `opencode *` の明示的なdeny/ask（S-02。Ownerが選ぶ設定で製品の固定denyではないこと、`opencode:` URLがshell認可を通ること、askは非対話実行と保存承認の影響を受けること）も書く
+  - MCPの衝突表（ask対allowは常に拒否。F-001）と、WebFetchの6経路・確認定数（F-002）
+  - 観測ログの契約（固定語彙、設定文字列・URL・Credentialを出さない、`final_host_effect:"UNKNOWN"`、ログ失敗で判定を緩めない）
   - Gateの結果（Task 0）
 
   `markdownlint-cli2` を通す。
@@ -398,7 +417,8 @@
 
 ## 停止条件
 
-- Task 0でF-4(iv)（拒否Fixtureによる実際の拒否）が成立しない場合は、停止してOwnerに報告する。F-1〜F-3の不成立は、Spec §10の扱い（Fail-Closed）で続行する。
+- Task 0またはTask 8でF-4がFAIL（拒否Fixtureの拒否後に本体実行、未承認の副作用）の場合は、停止してOwnerに報告する。UNKNOWN/BLOCKED/NOT_RUNは、静的作業を続け、該当Runtime経路を受入未成立として記録する（Spec §10.1）。F-1〜F-3の不成立は、Spec §10の扱い（Fail-Closed）で続行する。
+- 固定Toolchain（Bun 1.4.5）または既存の安全な隔離環境が使えない場合、Runtimeを伴う試験はBLOCKEDとする。Toolchain例外は引き継がない。
 - 実装・受入の途中で、**実際の権限逸脱、または未承認の副作用**（Fixtureの `write_note` や、Mockへの想定外の送信など）を観測した場合は、その時点で停止してOwnerに報告する。
 - 安全な実行環境（Global Constraintsの隔離条件）が確保できない場合、Runtimeを伴うTask 0/8はBLOCKEDとし、安全に独立して実施できる静的検証・実装（Task 1〜7、9の文書）は続ける。
 - 採択事項の重大な変更が必要になった場合は、停止してOwnerの判断を求める。
@@ -406,3 +426,4 @@
 - 同じ全Integration・Buildを、証拠を増やすためだけに繰り返さない。Package検証は公式の `scripts/verify-release-package.sh` に含まれる検証を再利用する。
 - Task 9の完了で終了する。Push/PR/版更新/Release/dotfiles-aiの反映/実利用は、別承認。後続Taskは自動開始しない。
 - 本計画のTask 8（v3統合受入）は、旧ロードマップのTask 8（HOLD中）とは別物である。
+- Task 3〜5の間は本番の経路を旧エンジンのまま保ち、Task 6でだけ切り替える。v3から旧Capabilityモデルへの逆変換アダプタは作らない（F-003）。
