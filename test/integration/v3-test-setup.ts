@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { packFreedom, requireRuntime } from "./v3-run.js";
 
@@ -14,7 +15,7 @@ export function initializeV3Suite(
   dependencies: Partial<SetupDependencies> = {},
 ): { evidence: string; tarball: string } {
   const env = dependencies.env ?? process.env;
-  const tmpBase = dependencies.tmpBase ?? process.env.TMPDIR ?? "/tmp";
+  const tmpBase = dependencies.tmpBase ?? fs.mkdtempSync(path.join(os.tmpdir(), `freedom-v3-${prefix}-`));
   const preflight = dependencies.requireRuntime ?? requireRuntime;
   const pack = dependencies.packFreedom ?? packFreedom;
 

@@ -46,6 +46,24 @@ describe("initializeV3Suite", () => {
     }
   });
 
+  it("uses a private suite directory for evidence and packaged artifacts", () => {
+    let packedFrom = "";
+    const result = initializeV3Suite("safe", {
+      env: {},
+      requireRuntime: () => {},
+      packFreedom: (dir) => {
+        packedFrom = dir;
+        return "packed.tgz";
+      },
+    });
+
+    expect(path.dirname(result.evidence)).toBe(packedFrom);
+    expect(packedFrom.startsWith(path.join(os.tmpdir(), "freedom-v3-safe-"))).toBe(true);
+    expect(fs.statSync(packedFrom).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(result.evidence).mode & 0o777).toBe(0o700);
+    fs.rmSync(packedFrom, { recursive: true, force: true });
+  });
+
   it("runs preflight before creating evidence or packing", () => {
     const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "freedom-v3-setup-"));
     const evidence = path.join(tmpBase, "must-not-exist");
