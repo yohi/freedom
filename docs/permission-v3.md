@@ -50,8 +50,9 @@ no agent and no guard; nothing silently falls back.
 - `rules` and `mcp` are arrays; `{}` or `null` makes the whole policy invalid.
 - Limits: 64 profiles, 512 resolved rules per agent, 128 `mcp` rules per
   profile, `extends` nesting at most 8, `webfetch.prefixes` at most 32.
-- Agent IDs: `freedom/kira`, `andrew`, `meyrin`, `lacus`, `cagalli`, `athrun`,
-  `mu`, `erica`. An unknown ID is invalid.
+- Agent IDs: `freedom/kira`, `freedom/andrew`, `freedom/meyrin`,
+  `freedom/lacus`, `freedom/cagalli`, `freedom/athrun`, `freedom/mu`,
+  `freedom/erica`. An unknown ID is invalid.
 - Error messages never echo configuration text.
 
 ## Built-in profiles
