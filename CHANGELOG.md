@@ -13,6 +13,23 @@
   Search, MCP and Owner `ask` stay on hold; see the README for limits and
   initial use conditions.
 
+## [0.6.0](https://github.com/yohi/freedom/compare/v0.5.0...v0.6.0) (2026-12-15)
+
+
+### Features
+
+* **guard:** Erica限定のresearch.fetchを追加 ([9dadc11](https://github.com/yohi/freedom/commit/9dadc11d6d097e161bafe0223478dda436b6a172))
+* **guard:** Erica限定のresearch.fetchを追加 ([#16](https://github.com/yohi/freedom/issues/16)) ([3b0d9a7](https://github.com/yohi/freedom/commit/3b0d9a7807d631b30e1782019c01f22e3813c05f))
+
+
+### Bug Fixes
+
+* **guard:** レビュー指摘とRF-05証拠判定を是正 ([bf2878f](https://github.com/yohi/freedom/commit/bf2878f5ed16e94381534e49248bbd1c811ed588))
+* RF-05証拠判定と受け入れテストを是正 ([51f4bf5](https://github.com/yohi/freedom/commit/51f4bf5a59aa421636b8ec83ac1ca000a9d49b43))
+* SonarCloudのテスト用HTTP誤検知を抑制 ([e61ba90](https://github.com/yohi/freedom/commit/e61ba9012f1e7a63c569da0a96b187f69b7e056c))
+* TMPDIRがルートのとき一時パスを正しく生成 ([5db9316](https://github.com/yohi/freedom/commit/5db9316193c17709d5054069b77bf2f461bd62b0))
+* 観測不能と空結果を区別 ([ec264e4](https://github.com/yohi/freedom/commit/ec264e4ade901bdda62b2121a098654545a59649))
+
 ## [0.5.0](https://github.com/yohi/freedom/compare/v0.4.0...v0.5.0) (2026-12-15)
 
 
