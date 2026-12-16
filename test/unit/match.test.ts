@@ -9,6 +9,7 @@ describe("reachableEffects", () => {
   it("read-only cannot reach edit", () => expect(reachableEffects(rulesFor("read-only"), "edit")).toEqual(set("deny")));
   it("implementer read reaches allow and ask (.env)", () => expect(reachableEffects(rulesFor("implementer"), "read")).toEqual(set("allow", "ask")));
   it("no rules means ask", () => expect(reachableEffects([], "x")).toEqual(set("ask")));
+  const denyRead: Rule = { action: "read", resource: "*", effect: "deny" };
   const ruleCases: { name: string; rules: readonly Rule[]; action: string; expected: Effect[] }[] = [
     {
       name: "a later total rule replaces the set",
@@ -22,7 +23,7 @@ describe("reachableEffects", () => {
     {
       name: "a partial resource rule adds to the set",
       rules: [
-        { action: "read", resource: "*", effect: "deny" },
+        denyRead,
         { action: "read", resource: "src/*", effect: "allow" },
       ],
       action: "read",
@@ -30,19 +31,13 @@ describe("reachableEffects", () => {
     },
     {
       name: "a later `* *` allow replaces a prior deny",
-      rules: [
-        { action: "read", resource: "*", effect: "deny" },
-        { action: "read", resource: "* *", effect: "allow" },
-      ],
+      rules: [denyRead, { action: "read", resource: "* *", effect: "allow" }],
       action: "read",
       expected: ["allow"],
     },
     {
       name: "a `project *` allow adds an effect without replacing the prior deny",
-      rules: [
-        { action: "read", resource: "*", effect: "deny" },
-        { action: "read", resource: "project *", effect: "allow" },
-      ],
+      rules: [denyRead, { action: "read", resource: "project *", effect: "allow" }],
       action: "read",
       expected: ["deny", "allow"],
     },
