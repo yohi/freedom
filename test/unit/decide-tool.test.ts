@@ -45,6 +45,19 @@ describe("execute.before: spec 5.2", () => {
     expect(decideWithSource(a, "custom_tool", {}, "v3").disposition).toBe("PASS_THROUGH");
     expect(decideWithSource(a, "patch", { permission: "edit" }, "legacy", "freedom/kira").disposition).toBe("REQUIRE_NATIVE");
   });
+  it("blocks unknown declared tools in default and legacy while v3 honors the declaration", () => {
+    const a = mk([rule("read", "allow"), rule("custom_tool", "allow")], {}, "freedom/kira");
+    for (const source of ["default", "legacy"] as const) {
+      expect(decideWithSource(a, "custom_tool", { permission: "read" }, source)).toMatchObject({
+        disposition: "BLOCK",
+        reason: "PROFILE_DENY",
+      });
+    }
+    expect(decideWithSource(a, "custom_tool", { permission: "read" }, "v3")).toMatchObject({
+      disposition: "PASS_THROUGH",
+      reason: "NATIVE_UNCHANGED",
+    });
+  });
   it("non-asserting tool: ask blocks, allow passes, mixed blocks", () => {
     expect(tool("freedom/mu", mk([rule("opencode_session_search", "ask")]), "opencode_session_search").reason).toBe("ASK_UNAVAILABLE");
     expect(tool("freedom/mu", mk([rule("opencode_session_search", "allow")]), "opencode_session_search").disposition).toBe("PASS_THROUGH");
