@@ -10,11 +10,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { caseOf, outcomeOf, packFreedom, requireRuntime, runV3, toolParts, type Rule } from "./v3-run.js";
+import { caseOf, outcomeOf, runV3, toolParts, type Rule } from "./v3-run.js";
+import { initializeV3Suite } from "./v3-test-setup.js";
 
 const ENABLED = process.env.FREEDOM_INTEGRATION === "1";
 vi.setConfig({ testTimeout: 900_000, hookTimeout: 900_000 });
-const tmpBase = process.env.TMPDIR || "/tmp";
 const results: Record<string, unknown> = {};
 let evidence = "";
 let tarball = "";
@@ -22,10 +22,7 @@ const allow = (action: string): Rule => ({ action, resource: "*", effect: "allow
 
 describe.skipIf(!ENABLED)("v3 targeted: AC-05 shell ask, AC-07 opencode: URL", () => {
   beforeAll(() => {
-    requireRuntime();
-    evidence = process.env.FREEDOM_ACCEPTANCE_EVIDENCE || fs.mkdtempSync(path.join(tmpBase, "freedom-v3-targeted-"));
-    fs.mkdirSync(evidence, { recursive: true });
-    tarball = packFreedom(tmpBase);
+    ({ evidence, tarball } = initializeV3Suite("targeted"));
   });
   afterAll(() => {
     if (evidence) fs.writeFileSync(path.join(evidence, "v3-targeted-results.json"), `${JSON.stringify(results, null, 2)}\n`);

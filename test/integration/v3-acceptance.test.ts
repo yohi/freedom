@@ -14,11 +14,11 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { G3_CONFIRMED } from "../../src/native.js";
 import { WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED, WEBFETCH_DIRECT_SOURCE_CONFIRMED } from "../../src/guard/gates.js";
-import { caseOf, outcomeOf, packFreedom, requireRuntime, runV3, toolParts, type Rule, type V3Run } from "./v3-run.js";
+import { caseOf, outcomeOf, runV3, toolParts, type Rule, type V3Run } from "./v3-run.js";
+import { initializeV3Suite } from "./v3-test-setup.js";
 
 const ENABLED = process.env.FREEDOM_INTEGRATION === "1";
 vi.setConfig({ testTimeout: 900_000, hookTimeout: 900_000 }); // each case starts real Host processes
-const tmpBase = process.env.TMPDIR || "/tmp";
 const results: Record<string, unknown> = {};
 let evidence = "";
 let tarball = "";
@@ -34,10 +34,7 @@ const finish = (name: string, run: V3Run[], extra: unknown = {}) => {
 
 describe.skipIf(!ENABLED)("v3 acceptance AC-01..AC-09", () => {
   beforeAll(() => {
-    requireRuntime(); // BLOCKED before anything is built or started
-    evidence = process.env.FREEDOM_ACCEPTANCE_EVIDENCE || fs.mkdtempSync(path.join(tmpBase, "freedom-v3-acceptance-"));
-    fs.mkdirSync(evidence, { recursive: true });
-    tarball = packFreedom(tmpBase);
+    ({ evidence, tarball } = initializeV3Suite("acceptance"));
   });
   afterAll(() => {
     if (evidence) fs.writeFileSync(path.join(evidence, "v3-acceptance-results.json"), `${JSON.stringify(results, null, 2)}\n`);

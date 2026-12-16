@@ -27,9 +27,9 @@ export const sanitizeExecute = (event) => {
     codemodeOption: typeof event?.info?.options?.codemode === "boolean" ? event.info.options.codemode : undefined,
     // Key NAMES only (never values): lets the gate tell "namespace absent" from "info absent / different shape".
     shape: {
-      event: Object.keys(event ?? {}).sort(),
-      info: event?.info && typeof event.info === "object" ? Object.keys(event.info).sort() : typeof event?.info,
-      options: event?.info?.options && typeof event.info.options === "object" ? Object.keys(event.info.options).sort() : typeof event?.info?.options,
+      event: Object.keys(event ?? {}).sort((a, b) => a.localeCompare(b, "en")),
+      info: event?.info && typeof event.info === "object" ? Object.keys(event.info).sort((a, b) => a.localeCompare(b, "en")) : typeof event?.info,
+      options: event?.info?.options && typeof event.info.options === "object" ? Object.keys(event.info.options).sort((a, b) => a.localeCompare(b, "en")) : typeof event?.info?.options,
     },
   }
 }

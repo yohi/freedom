@@ -65,6 +65,16 @@ export interface V3Run {
 const jsonl = (file: string): JsonlRecord[] =>
   fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as JsonlRecord) : [];
 
+type CleanupFailure = { error: unknown };
+export function teardownOutcome(
+  stopped: boolean,
+  keepRunRoot: boolean,
+  runFailure?: CleanupFailure,
+  stopFailure?: CleanupFailure,
+): { removeRoot: boolean; failure: CleanupFailure | undefined } {
+  return { removeRoot: stopped && !keepRunRoot, failure: runFailure ?? stopFailure };
+}
+
 let packed = "";
 /** Builds the repo once and packs it into a directory outside the repo; the tarball is extracted into each run root. */
 export function packFreedom(parent: string): string {
@@ -97,6 +107,9 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
   const root = runner("init");
   log(`root ${root}`);
   let stopped = false;
+  let result: V3Run | undefined;
+  let runFailure: CleanupFailure | undefined;
+  let stopFailure: CleanupFailure | undefined;
   try {
     const host = sh(path.join(harness, "fetch-host.sh"), [path.join(root, "host")]);
     fs.writeFileSync(path.join(dir, "host-version.txt"), `${runner("exec", root, host, "--version")}\n`);
@@ -180,7 +193,7 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
       : [];
     const serverLog = path.join(root, "server.log");
     const freedomLog = fs.existsSync(serverLog) ? fs.readFileSync(serverLog, "utf8").split("\n").filter((l) => l.includes("freedom")) : [];
-    const result: V3Run = {
+    const completed: V3Run = {
       name, dir, obs,
       events: jsonl(eventsFile), denied: jsonl(denyFile),
       mcpCalls: jsonl(path.join(root, "fixture-calls.jsonl")),
@@ -188,17 +201,21 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
     };
     fs.writeFileSync(path.join(dir, "stop.txt"), runner("stop", root));
     stopped = true;
-    result.stopped = true;
+    completed.stopped = true;
     for (const f of ["server.log", "mock.log", "web.log"]) if (fs.existsSync(path.join(root, f))) fs.copyFileSync(path.join(root, f), path.join(dir, f));
     for (const f of [outFile, eventsFile, denyFile, path.join(root, "fixture-calls.jsonl")]) if (fs.existsSync(f)) fs.copyFileSync(f, path.join(dir, path.basename(f)));
-    return result;
+    // Keep the result until teardown has completed so failures can be reported after `finally`.
+    result = completed;
+  } catch (e) {
+    runFailure = { error: e };
   } finally {
     if (!stopped) {
       try {
         runner("stop", root);
+        stopped = true;
       } catch (e) {
         log(`STOP FAILED: ${e instanceof Error ? e.message : String(e)}`);
-        throw e; // never delete a root whose processes may still run
+        stopFailure = { error: e };
       }
     }
     for (const f of ["server.log", "mock.log", "web.log"]) {
@@ -208,9 +225,19 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
         // best effort: a failed run keeps whatever logs could be copied
       }
     }
-    // Evidence was copied out; the root (a ~300 MB extracted Host) is removed. Only a marked run root is ever removed.
-    if (process.env.FREEDOM_KEEP_RUN_ROOT !== "1" && fs.existsSync(path.join(root, ".freedom-run"))) fs.rmSync(root, { recursive: true, force: true });
   }
+  const outcome = teardownOutcome(stopped, process.env.FREEDOM_KEEP_RUN_ROOT === "1", runFailure, stopFailure);
+  // Evidence was copied out; only a successfully stopped, marked run root is ever removed.
+  if (outcome.removeRoot && fs.existsSync(path.join(root, ".freedom-run"))) {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch (e) {
+      log(`ROOT REMOVE FAILED: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  if (outcome.failure) throw outcome.failure.error;
+  if (!result) throw new Error(`${name}: run completed without a result`);
+  return result;
 }
 
 /** Tool parts of a case, in order, normalized: executed flag, status and the error message. */
