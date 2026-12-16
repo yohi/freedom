@@ -5,7 +5,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fetch_host="$repo_root/test/integration/harness/fetch-host.sh"
-run_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+run_base=/tmp
 run_root="$(mktemp -d "$run_base/freedom-runtime.XXXXXX")"
 chmod 0700 "$run_root"
 
