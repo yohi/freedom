@@ -29,13 +29,46 @@ describe("reachableEffects", () => {
         "read",
       ),
     ).toEqual(set("deny", "allow")));
+  it("a later `* *` allow replaces a prior deny", () =>
+    expect(
+      reachableEffects(
+        [
+          { action: "read", resource: "*", effect: "deny" },
+          { action: "read", resource: "* *", effect: "allow" },
+        ],
+        "read",
+      ),
+    ).toEqual(set("allow")));
+  it("a `project *` allow adds an effect without replacing the prior deny", () =>
+    expect(
+      reachableEffects(
+        [
+          { action: "read", resource: "*", effect: "deny" },
+          { action: "read", resource: "project *", effect: "allow" },
+        ],
+        "read",
+      ),
+    ).toEqual(set("deny", "allow")));
 });
 
 describe("actionMatches", () => {
   it("a wildcard rule never matches the explicit action artifact_publish", () =>
     expect(actionMatches({ action: "*", resource: "*", effect: "allow" }, "artifact_publish")).toBe(false));
+  it("wildcard deny and ask rules match the explicit action", () => {
+    for (const effect of ["deny", "ask"] as const) {
+      expect(actionMatches({ action: "*", resource: "*", effect }, "artifact_publish")).toBe(true);
+      expect(reachableEffects([{ action: "*", resource: "*", effect }], "artifact_publish")).toEqual(set(effect));
+    }
+  });
   it("an exact rule matches the explicit action", () =>
     expect(actionMatches({ action: "artifact_publish", resource: "*", effect: "allow" }, "artifact_publish")).toBe(true));
+  it("an exact allow reaches the explicit action", () =>
+    expect(reachableEffects([{ action: "artifact_publish", resource: "*", effect: "allow" }], "artifact_publish")).toEqual(set("allow")));
+  it("an unmatched wildcard allow does not reach the explicit action", () => {
+    const rule = { action: "artifact_pub*", resource: "*", effect: "allow" as const };
+    expect(actionMatches(rule, "artifact_publish")).toBe(false);
+    expect(reachableEffects([rule], "artifact_publish")).toEqual(set("ask"));
+  });
   it("globs match", () => expect(actionMatches({ action: "a_*", resource: "*", effect: "deny" }, "a_b_c")).toBe(true));
 });
 

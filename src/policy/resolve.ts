@@ -67,17 +67,6 @@ function resolveAgent(spec: AgentSpec, doc: PolicyDocument, warnings: Set<string
   rules.push(...nativeFetchRules(prefixes), ...holdRules());
   if (rules.length > MAX_RESOLVED_RULES) return "an agent resolves to more than 512 rules";
 
-  // Two different configured servers that normalise to the same namespace cannot be told apart (spec 6.2).
-  const rawByNamespace = new Map<string, string>();
-  const allMcp: McpRuleInput[] = [];
-  for (const name of chain) allMcp.push(...(doc.profiles.get(name)?.mcp ?? []));
-  allMcp.push(...(override?.mcp ?? []));
-  for (const m of allMcp) {
-    const ns = normalizeNamespace(m.server);
-    const prev = rawByNamespace.get(ns);
-    if (prev !== undefined && prev !== m.server) return "two mcp servers normalise to the same namespace";
-    rawByNamespace.set(ns, m.server);
-  }
   return Object.freeze({
     rules: Object.freeze(rules.map((r) => Object.freeze({ action: r.action, resource: r.resource, effect: r.effect }))),
     mcp: Object.freeze(mcp.map((b) => Object.freeze({ ...b }))),
@@ -86,8 +75,25 @@ function resolveAgent(spec: AgentSpec, doc: PolicyDocument, warnings: Set<string
   });
 }
 
+/** Namespace collisions are configuration-wide, including declarations in profiles not currently assigned. */
+function hasNamespaceCollision(doc: PolicyDocument): boolean {
+  const rawByNamespace = new Map<string, string>();
+  const allMcp = [
+    ...[...doc.profiles.values()].flatMap((profile) => profile.mcp),
+    ...[...doc.agents.values()].flatMap((override) => override.mcp),
+  ];
+  for (const m of allMcp) {
+    const namespace = normalizeNamespace(m.server);
+    const previous = rawByNamespace.get(namespace);
+    if (previous !== undefined && previous !== m.server) return true;
+    rawByNamespace.set(namespace, m.server);
+  }
+  return false;
+}
+
 /** Resolves a validated document into per-agent policy, or returns a fixed error text. The result is deeply frozen. */
 export function resolveDocument(doc: PolicyDocument): ResolvedPolicy | string {
+  if (hasNamespaceCollision(doc)) return "two mcp servers normalise to the same namespace";
   const agents: Record<string, AgentPolicy> = {};
   const warnings = new Set<string>();
   for (const spec of AGENT_SPECS) {

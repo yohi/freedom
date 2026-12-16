@@ -57,6 +57,10 @@ const agentOf = (s: DecisionSubject): Decision["agent"] => (s.kind === "MANAGED"
 export const ASSERTING_TOOLS: ReadonlySet<string> = new Set([
   "read", "glob", "grep", "edit", "write", "patch", "shell", "webfetch", "websearch", "skill", "question", "subagent", "todowrite",
 ]);
+/** Tool names covered by the v0.6.0 guard, before v3 made tool permissions configurable. */
+const V06_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "read", "glob", "grep", "edit", "write", "patch", "shell", "question", "skill", "webfetch",
+]);
 /** The key a tool is authorised under when the host did not give one (host `write`/`patch` declare `edit`). */
 const COMPAT: ReadonlyMap<string, string> = new Map([["write", "edit"], ["patch", "edit"]]);
 
@@ -256,7 +260,14 @@ export interface ToolCallView {
 }
 
 /** Pure decision for `tool.execute.before`. allow/ask are never a final permission here, only REQUIRE_NATIVE. */
-export function decideTool(subject: DecisionSubject, tool: unknown, info: ToolInfoView, call: ToolCallView, agent: AgentPolicy | undefined): Decision {
+export function decideTool(
+  subject: DecisionSubject,
+  tool: unknown,
+  info: ToolInfoView,
+  call: ToolCallView,
+  agent: AgentPolicy | undefined,
+  source: "default" | "legacy" | "v3" = "v3",
+): Decision {
   const base = { stage: "execute.before" as const, agent: agentOf(subject), native_received: null };
   const block = (reason: Reason, key_class: KeyClass | null, effect: Effect = "deny"): Decision =>
     make({ ...base, key_class, freedom_decision: effect, reason, disposition: "BLOCK" });
@@ -267,6 +278,7 @@ export function decideTool(subject: DecisionSubject, tool: unknown, info: ToolIn
   if (subject.kind === "UNIDENTIFIED") return block("UNIDENTIFIED", null);
   if (typeof tool !== "string" || agent === undefined) return block("PROFILE_DENY", null);
   if (isHold(tool)) return block("HOLD", "HOLD");
+  if (source !== "v3" && !V06_TOOL_NAMES.has(tool)) return block("PROFILE_DENY", null);
 
   const key = permissionKey(tool, info);
   if (isHold(key)) return block("HOLD", "HOLD");
@@ -289,7 +301,7 @@ export function decideTool(subject: DecisionSubject, tool: unknown, info: ToolIn
     if (!fetchURLAllowed(url, agent.fetchPrefixes)) return block("RESOURCE_NOT_ALLOWED", "NATIVE_ASSERTING");
   }
 
-  if (ASSERTING_TOOLS.has(key)) {
+  if (ASSERTING_TOOLS.has(tool)) {
     return make({ ...base, key_class: "NATIVE_ASSERTING", freedom_decision: limit, reason: "NATIVE_REQUIRED", disposition: "REQUIRE_NATIVE" });
   }
   // Native approval cannot happen for this tool: ask is not allow, and a partly denied tool is denied as a whole (5.3).

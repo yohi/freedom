@@ -6,6 +6,8 @@ const tool = (id: string, a: ReturnType<typeof agentFor>, name: string, info: To
   decideTool(managed(id), name, info, call, a);
 const mk = (rules: ReturnType<typeof rule>[], extra: Record<string, unknown> = {}, id = "freedom/mu") =>
   agentFor({ version: 3, profiles: { p: { extends: ["freedom:v06-base"], rules, ...extra } }, default: "p" }, id);
+const decideWithSource = (a: ReturnType<typeof agentFor>, name: string, info: ToolInfoView, source: "default" | "legacy" | "v3", id = "freedom/mu") =>
+  decideTool(managed(id), name, info, { codemode: false }, a, source);
 
 describe("execute.before: spec 5.2", () => {
   const kira = agentFor({ version: 3 }, "freedom/kira");
@@ -25,6 +27,23 @@ describe("execute.before: spec 5.2", () => {
   it("asserting tool with ask requires Native", () => {
     const d = tool("freedom/kira", kira, "shell");
     expect([d.disposition, d.freedom_decision, d.key_class]).toEqual(["REQUIRE_NATIVE", "ask", "NATIVE_ASSERTING"]);
+  });
+  it("delegates built-in write aliases but not unrelated tools with the same permission key", () => {
+    const a = mk([rule("edit", "ask")]);
+    for (const name of ["write", "patch"]) {
+      expect(decideWithSource(a, name, { permission: "edit" }, "v3").disposition).toBe("REQUIRE_NATIVE");
+    }
+    expect(decideWithSource(a, "custom_writer", { permission: "edit" }, "v3")).toMatchObject({
+      disposition: "BLOCK",
+      reason: "ASK_UNAVAILABLE",
+    });
+  });
+  it("keeps default and legacy tools inside the v0.6.0 name set while v3 allows configured tools", () => {
+    const a = mk([rule("edit", "allow"), rule("custom_tool", "allow")], {}, "freedom/kira");
+    expect(decideWithSource(a, "custom_tool", {}, "default").reason).toBe("PROFILE_DENY");
+    expect(decideWithSource(a, "custom_tool", {}, "legacy").reason).toBe("PROFILE_DENY");
+    expect(decideWithSource(a, "custom_tool", {}, "v3").disposition).toBe("PASS_THROUGH");
+    expect(decideWithSource(a, "patch", { permission: "edit" }, "legacy", "freedom/kira").disposition).toBe("REQUIRE_NATIVE");
   });
   it("non-asserting tool: ask blocks, allow passes, mixed blocks", () => {
     expect(tool("freedom/mu", mk([rule("opencode_session_search", "ask")]), "opencode_session_search").reason).toBe("ASK_UNAVAILABLE");

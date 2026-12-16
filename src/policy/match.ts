@@ -31,11 +31,11 @@ export function wildcardMatch(input: string, pattern: string, ignoreCase: boolea
 const EXPLICIT_ACTIONS: readonly string[] = ["artifact_publish"];
 
 export function actionMatches(rule: Rule, action: string): boolean {
-  if (EXPLICIT_ACTIONS.includes(action)) return rule.action === action;
+  if (rule.effect === "allow" && EXPLICIT_ACTIONS.includes(action)) return rule.action === action;
   return wildcardMatch(action, rule.action, false);
 }
 
-const coversEveryResource = (resource: string): boolean => /^\*+$/.test(resource);
+const coversEveryResource = (resource: string): boolean => resource === "*" || resource === "* *";
 
 /**
  * Effects a call of `action` can end with, over all resources. Starts at {ask} (nothing matched means ask). A rule that

@@ -36,6 +36,19 @@ describe("namespace normalisation", () => {
     expect(normalizeToolPattern("ctx7_*")).toBe("ctx7_*");
     expect(normalizeToolPattern("a.b?")).toBe("a_b?");
   });
+  it("rejects normalized namespace collisions across different agents", () => {
+    expect(parsePolicyV3({
+      version: 3,
+      profiles: {
+        first: { mcp: [{ server: "fixture.v3", tool: "echo", effect: "allow" }] },
+        second: { mcp: [{ server: "fixture_v3", tool: "echo", effect: "allow" }] },
+      },
+      agents: {
+        "freedom/kira": { profile: "first" },
+        "freedom/mu": { profile: "second" },
+      },
+    })).toMatchObject({ ok: false, error: expect.stringContaining("normalise to the same namespace") });
+  });
 });
 
 describe("resolution", () => {

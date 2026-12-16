@@ -231,7 +231,7 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
   }
   const subject = subjectFor(identity, (id) => deps.state(id));
   const policy = deps.policy ?? DEFAULT_RESOLVED_POLICY;
-  const decision = decideTool(subject, tool, info, call, agentPolicyOf(policy, subject));
+  const decision = decideTool(subject, tool, info, call, agentPolicyOf(policy, subject), policy.source);
   if (decision.disposition !== "BLOCK") {
     recordWebfetch(deps, event, tool, info, subject, call.codemode);
     return;

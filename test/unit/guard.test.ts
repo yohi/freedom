@@ -474,6 +474,21 @@ const withPolicy = (policy: PermissionPolicy, observe?: GuardDeps["observe"], st
 });
 
 describe("owner restrictions", () => {
+  it("passes the default policy source into tool decisions", async () => {
+    const kiraPolicy = DEFAULT_PERMISSION_POLICY.agents["freedom/kira"]!;
+    const policy: PermissionPolicy = {
+      ...DEFAULT_PERMISSION_POLICY,
+      agents: {
+        ...DEFAULT_PERMISSION_POLICY.agents,
+        "freedom/kira": {
+          ...kiraPolicy,
+          rules: [...kiraPolicy.rules, { action: "custom_tool", resource: "*", effect: "allow" }],
+        },
+      },
+    };
+    await expectBlocked(onExecuteBefore(execEvent("custom_tool", "freedom/kira"), { ...deps(), policy }));
+  });
+
   it("owner restricts native evaluate and direct tool", async () => {
     const policy = policyOf({
       "freedom/kira": { "filesystem.edit": "ask" },
