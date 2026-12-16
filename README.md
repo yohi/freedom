@@ -66,11 +66,13 @@ intended to be available as a GitHub Release asset.
   [Permission Architecture v3](#permission-architecture-v3). `policy` and
   `permissions` cannot be combined.
 - Unknown option keys: Freedom logs an error and registers nothing.
-- No option widens permissions, disables the guard, or enables Session
-  Preparation. The one exception is `permissions.enable`, which lets only
-  `freedom/erica` use `webfetch` for URLs inside an Owner allowlist
-  (see [Research fetch](#research-fetch-erica)). An invalid `permissions` value is rejected as a whole: nothing
-  is registered and there is no silent fallback to the defaults.
+- When `policy` is not set, no option widens permissions, disables the guard,
+  or enables Session Preparation. The `permissions.enable` exception lets only
+  `freedom/erica` use `webfetch` for URLs inside an Owner allowlist (see
+  [Research fetch](#research-fetch-erica)). This restriction does not apply
+  when `policy` is set: its profiles can change each agent's permission rules.
+  An invalid `permissions` value is rejected as a whole: nothing is registered
+  and there is no silent fallback to the defaults.
 
 ## Usage
 
@@ -84,17 +86,19 @@ remain eligible targets for the native `subagent` tool:
   host invokes its native `subagent` tool; the host controls child sessions,
   background execution, notifications, cancellation, and model selection.
 
-The role-based Permission Guard applies in both primary and child-session use.
-Kira can edit and its shell requests require approval. Andrew, Meyrin, Lacus,
-Cagalli, Athrun, Mu, and Erica are read-only. Read-only is not an OS sandbox,
-and later plugin hooks or user resource policies retain the limitations
-described below.
+The Permission Guard applies in both primary and child-session use. When
+`policy` is not set, Kira can edit and its shell requests require approval;
+Andrew, Meyrin, Lacus, Cagalli, Athrun, Mu, and Erica are read-only. These
+role-based restrictions do not apply when `policy` is set: the Owner-defined
+rules control permissions. Read-only is not an OS sandbox, and later plugin
+hooks or user resource policies retain the limitations described below.
 
 ## Permission Architecture v3
 
-Status: implemented on the `feature/permission-v3` branch and **not released**;
-the runtime acceptance against the pinned host was not run (see
-[the guide](docs/permission-v3.md#gate-results)).
+Status: implemented on the `feature/permission-v3` branch and **not released**.
+Runtime acceptance is incomplete: some paths remain unverified, while the
+observed pinned-host gates are listed separately in
+[the guide](docs/permission-v3.md#gate-results).
 
 With the new `policy` option the Owner defines profiles (inheritance, default,
 per-agent assignment and override). Freedom resolves them into native

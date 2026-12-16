@@ -1,9 +1,9 @@
 # Permission Architecture v3 guide
 
 Status: implemented on branch `feature/permission-v3`, **not released**.
-Runtime acceptance against the pinned OpenCode host was **not run** (see
-[Gate results](#gate-results)). Do not treat any path below as verified on a
-live host until the evidence files say so.
+Runtime acceptance is incomplete. The pinned-host gates listed in
+[Gate results](#gate-results) were observed; the paths listed as not covered
+there remain unverified. Do not infer verification beyond that evidence.
 
 Design: `docs/superpowers/specs/2026-12-16-permission-architecture-v3-design.md`
 (R0.3.0). Plan: `docs/superpowers/plans/2026-12-16-permission-architecture-v3.md`.
@@ -225,13 +225,12 @@ headers and body, so Freedom treats it as its own thing:
   matching destinations receive arbitrary methods and bodies.
 
 For an agent whose `execute` is effectively denied, every `webfetch` is a normal
-WebFetch. For an agent that can use Code Mode, a `webfetch` counts as a normal
-WebFetch only if it is positively confirmed (ledger match plus the matching
-confirmation constant). Both constants (`WEBFETCH_DIRECT_SOURCE_CONFIRMED`,
-`WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED`) are `false` because Gate F-3 was
-not run. So today, for a Code Mode capable agent, WebFetch follows
-`codemode.fetch` (default deny). Keep `execute` denied for agents that need
-WebFetch, or set `codemode.fetch` to `"rules"` knowingly.
+WebFetch. For an agent that can use Code Mode, direct WebFetch is positively
+confirmed by `WEBFETCH_DIRECT_SOURCE_CONFIRMED`; WebFetch called from inside
+Code Mode is not confirmed because `tools.webfetch` is not callable there on the
+pinned host and `WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED` remains false. The
+Code Mode `fetch` function is separate and follows `codemode.fetch` (default
+deny; `"rules"` applies the `webfetch` rules).
 
 ### `opencode:` URLs
 
