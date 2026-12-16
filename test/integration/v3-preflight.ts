@@ -26,7 +26,14 @@ const sh = (cmd: string, args: string[]): string => {
 export function preflight(dir: string = os.tmpdir(), env: NodeJS.ProcessEnv = process.env): PreflightCheck[] {
   const checks: PreflightCheck[] = [];
   const bun = sh("bun", ["--version"]);
-  checks.push({ id: "toolchain.bun", status: bun === REQUIRED_BUN ? "PASS" : "BLOCKED", detail: `required ${REQUIRED_BUN}, found ${bun || "none"}` });
+  // With a prebuilt tarball (FREEDOM_PACKED_TARBALL) no test step invokes Bun, so the Bun identity does not apply; this is
+  // reported as such and never as a PASS of the Bun requirement.
+  const bunNotUsed = env.FREEDOM_PACKED_TARBALL !== undefined && env.FREEDOM_BUN_NOT_USED === "1";
+  checks.push({
+    id: "toolchain.bun",
+    status: bunNotUsed || bun === REQUIRED_BUN ? "PASS" : "BLOCKED",
+    detail: bunNotUsed ? `NOT USED (prebuilt tarball; ${bun || "none"} on PATH is not relied on)` : `required ${REQUIRED_BUN}, found ${bun || "none"}`,
+  });
 
   const df = sh("df", ["-P", "-k", dir]).split("\n")[1]?.split(/\s+/) ?? [];
   const dfi = sh("df", ["-P", "-i", dir]).split("\n")[1]?.split(/\s+/) ?? [];

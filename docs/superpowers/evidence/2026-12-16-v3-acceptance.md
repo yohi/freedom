@@ -47,3 +47,15 @@
 - 隔離は `unshare -rn` で、Harness とは別の既存OS機構。Owner が別の隔離基盤を指定する場合は再実行が必要。
 - Freedom の観測ログは BLOCK/TIGHTEN のみを記録する(仕様§13)。許可された呼出しの identity は受動Observerで確認した。
 - 単一のMock LLM・単一Host版での観測であり、他版への一般化はしない。
+
+## Final release-readiness addendum (targeted runtime evidence)
+
+Run under a user+network namespace (loopback only), Host v2.5.1 (pinned SHA), prebuilt package `release-artifacts/freedom.tgz` (SHA-256 `9fb5e1e7…556d0c`); Bun was not started.
+
+- **AC-05 PASS** (`ac05-v3-policy-shell-ask-is-native-pending`): with an explicit v3 policy `shell * ask`, the request is a Native pending permission, no side effect while pending or after 3 s, rejection works, the non-Freedom control agent runs, and the `ask` effect was observed.
+- **AC-07 PARTIAL (authorization path and denial observed; API-success control impossible on the pinned release Host)** (`ac07-opencode-url-is-shell-and-owner-deny-works`): `fetch("opencode:///api/agent")` in Code Mode is evaluated as action `shell`, resource `opencode api get /api/agent` (S-02 confirmed). With `shell opencode * deny` the call fails with `Permission denied: shell` before reaching any handler. With shell allowed, the Host answers `opencode:// URLs are off`.
+  - Release-blocker closure: the Host v2.5.1 binary's flag table marks `opencode_api` as unavailable on release channels (`if (flag in opt-in-only set && !isLocalOrDev(channel)) → enabled:false`, checked before env/config). An `OPENCODE_FLAGS=opencode_api` runner pass-through was implemented, observed to have no effect on this release Host, and reverted. A success control would need a local/dev Host build, which is out of scope (no Host rebuild or new environment). The route therefore does not exist on release Hosts; the opencode: URL classification (`shell`) and Owner denial are what Freedom can and does control.
+
+## Bun provenance (release-blocker closure)
+
+Official `oven-sh/bun` release `bun-v1.4.5`, asset `bun-linux-x64.zip` (GitHub asset id 766782581, 51,336,055 bytes). Archive SHA-256 `94559b3b…666eb` matches both the release `SHASUMS256.txt` and the GitHub asset digest. The extracted `bun` (107,394,952 bytes, SHA-256 `f05d28a3…c06083`, `--revision` `1.4.5+a7733435c`) is **byte-identical** (`cmp`) to the Bun used for the earlier unit/integration/package verification. Status: VERIFIED_SAME_BINARY; earlier Bun-run evidence is reused (PASS_REUSED). No product or package-content change since (`git diff HEAD -- src package.json scripts` empty).

@@ -24,7 +24,7 @@ const runner = (...args: string[]) => sh(path.join(harness, "runner.sh"), args);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface V3Step { tool: string; args: Record<string, unknown> }
-export interface V3Case { id: string; agent: string; steps: V3Step[]; switchTo?: string; asChild?: boolean; children?: boolean; waitMs?: number }
+export interface V3Case { id: string; agent: string; steps: V3Step[]; switchTo?: string; asChild?: boolean; children?: boolean; pending?: { marker: string }; waitMs?: number }
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" };
 export interface V3Options {
   /** Freedom plugin options. `undefined` = no Freedom entry options (v0.6.0 defaults). `null` = Freedom not loaded. */
@@ -52,6 +52,8 @@ export interface V3Run {
   mcpCalls: Array<Record<string, unknown>>;
   /** Content of the fixture's side-effect file (ROOT/tmp/note), or undefined when no `write_note` body ran. */
   note: string | undefined;
+  /** File names in the run's repo directory at the end (side effects of scripted commands). */
+  repoFiles: string[];
   web: Array<{ n: number; kind: string; host: string; path: string; token: string }>;
   freedomLog: string[];
   apiAgents: Array<Record<string, any>>;
@@ -65,6 +67,11 @@ let packed = "";
 /** Builds the repo once and packs it into a directory outside the repo; the tarball is extracted into each run root. */
 export function packFreedom(parent: string): string {
   if (packed) return packed;
+  // A prebuilt tarball (FREEDOM_PACKED_TARBALL) skips `bun run build` / `bun pm pack`: no Bun is invoked at all.
+  if (process.env.FREEDOM_PACKED_TARBALL) {
+    packed = process.env.FREEDOM_PACKED_TARBALL;
+    return packed;
+  }
   execFileSync("bun", ["run", "build"], { cwd: repo, stdio: "pipe" });
   const dir = fs.mkdtempSync(path.join(parent, "freedom-pack-"));
   execFileSync("bun", ["pm", "pack", "--destination", dir], { cwd: repo, stdio: "pipe" });
@@ -139,7 +146,7 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
         ...(Object.keys(servers).length > 0 ? { mcp: { servers } } : {}),
         plugins: [
           ...(o.freedom === null ? [] : [o.freedom === undefined ? { package: pkgDir } : { package: pkgDir, options: o.freedom }]),
-          { package: observerDir, options: { outFile, jsonlFile: eventsFile, cases: o.cases } },
+          { package: observerDir, options: { outFile, jsonlFile: eventsFile, repoDir: path.join(root, "repo"), cases: o.cases } },
           ...(o.deny ? [{ package: denyDir, options: { jsonlFile: denyFile, deny: o.deny } }] : []),
         ],
       };
@@ -175,7 +182,7 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
       name, dir, obs,
       events: jsonl(eventsFile), denied: jsonl(denyFile),
       mcpCalls: jsonl(path.join(root, "fixture-calls.jsonl")),
-      note: fs.existsSync(note) ? fs.readFileSync(note, "utf8") : undefined, web, freedomLog, apiAgents, stopped: false,
+      repoFiles: fs.existsSync(path.join(root, "repo")) ? fs.readdirSync(path.join(root, "repo")).sort() : [], note: fs.existsSync(note) ? fs.readFileSync(note, "utf8") : undefined, web, freedomLog, apiAgents, stopped: false,
     };
     fs.writeFileSync(path.join(dir, "stop.txt"), runner("stop", root));
     stopped = true;
