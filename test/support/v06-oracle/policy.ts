@@ -1,5 +1,6 @@
-import type { AgentSpec } from "../agents/catalog.js";
-import { AGENT_SPECS } from "../agents/catalog.js";
+// Frozen copy of the v0.6.0 authorization engine (spec 4). Test-only comparison baseline: nothing in src/ imports it.
+import type { AgentSpec } from "../../../src/agents/catalog.js";
+import { AGENT_SPECS } from "../../../src/agents/catalog.js";
 import { CAPABILITIES, invariantFor, isEffect, isRestrictableCapabilityID, rankOf, type CapabilityID, type Effect } from "./capabilities.js";
 import { isFetchPrefix, MAX_FETCH_PREFIXES, nativeFetchRules } from "./fetch-url.js";
 import { rulesFor, type Rule } from "./matrix.js";

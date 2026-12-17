@@ -1,4 +1,5 @@
-import type { Role } from "./matrix.js";
+// Frozen copy of the v0.6.0 authorization engine (spec 4). Test-only comparison baseline: nothing in src/ imports it.
+import type { Role } from "../../../src/guard/matrix.js";
 
 export type Effect = "allow" | "ask" | "deny";
 export type CapabilityID =

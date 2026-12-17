@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_SPECS } from "../../src/agents/catalog.js";
-import { CAPABILITIES, invariantFor, type CapabilityID, type Effect } from "../../src/guard/capabilities.js";
-import { DEFAULT_PERMISSION_POLICY, parsePermissionPolicy, type PermissionPolicy } from "../../src/guard/policy.js";
-import { fetchAllowFor } from "../../src/guard/policy.js";
-import { resolveEvaluate, resolveTool, type DecisionSubject } from "../../src/guard/resolver.js";
+import { CAPABILITIES, invariantFor, type CapabilityID, type Effect } from "../support/v06-oracle/capabilities.js";
+import { DEFAULT_PERMISSION_POLICY, parsePermissionPolicy, type PermissionPolicy } from "../support/v06-oracle/policy.js";
+import { fetchAllowFor } from "../support/v06-oracle/policy.js";
+import { resolveEvaluate, resolveTool, type DecisionSubject } from "../support/v06-oracle/resolver.js";
 
 const rank: Record<Effect, number> = { allow: 0, ask: 1, deny: 2 };
 const EFFECTS: Effect[] = ["allow", "ask", "deny"];

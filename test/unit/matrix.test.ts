@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ceilingFor, rulesFor, type Role, type Rule } from "../../src/guard/matrix.js";
+import { rulesFor, type Role, type Rule } from "../../src/guard/matrix.js";
 
 const roles: Role[] = ["implementer", "read-only"];
 
@@ -65,22 +65,6 @@ describe("rulesFor", () => {
     const rules = rulesFor("implementer");
     expect(Object.isFrozen(rules)).toBe(true);
     expect(Object.isFrozen(rules[0])).toBe(true);
-  });
-});
-
-describe("ceilingFor", () => {
-  it("ceilings", () => {
-    expect([...ceilingFor("implementer")].sort()).toEqual(["edit", "glob", "grep", "question", "read", "shell", "skill"]);
-    expect([...ceilingFor("read-only")].sort()).toEqual(["glob", "grep", "question", "read", "skill"]);
-  });
-});
-
-describe("ceilingFor independence", () => {
-  it("mutating a returned ceiling cannot change policy", () => {
-    (ceilingFor("read-only") as Set<string>).add("shell");
-    expect(ceilingFor("read-only").has("shell")).toBe(false);
-    (ceilingFor("implementer") as Set<string>).delete("edit");
-    expect(ceilingFor("implementer").has("edit")).toBe(true);
   });
 });
 

@@ -2,9 +2,19 @@ import { AGENT_SPECS, type AgentSpec } from "../agents/catalog.js";
 import { FreedomError } from "../errors.js";
 import type { EvaluateEvent, ExecuteBeforeEvent, NativePort, NativeRegistration } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
+import { DEFAULT_RESOLVED_POLICY } from "../policy/legacy.js";
+import type { AgentID, AgentPolicy, ResolvedPolicy } from "../policy/types.js";
 import type { Role } from "./matrix.js";
-import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from "./policy.js";
-import { resolveEvaluate, resolveTool, type Decision, type DecisionSubject } from "./resolver.js";
+import {
+  WebfetchLedger,
+  decideEvaluate,
+  decideTool,
+  permissionKey,
+  readToolInfo,
+  webfetchViewFrom,
+  type Decision,
+  type DecisionSubject,
+} from "./decide.js";
 
 /** Spec 7 identity classes. `FREEDOM` = the ID is in the catalog. */
 export type Identity = { kind: "FREEDOM"; id: string } | { kind: "NON_FREEDOM"; id: string } | { kind: "UNIDENTIFIED" };
@@ -20,13 +30,19 @@ export interface GuardDeps {
   /** The registry's per-agent state (spec 6.4). */
   state(id: string): AgentState;
   sessionAgent: NativePort["sessionAgent"];
-  /** The same immutable policy snapshot the registry projects into the native rules. Defaults to no restriction. */
-  readonly policy?: PermissionPolicy;
+  /** The same immutable policy snapshot the registry projects into the native rules. Defaults to the v0.6.0 behaviour. */
+  readonly policy?: ResolvedPolicy;
+  /** WebFetch call records for path confirmation (spec 8.2). One per installed guard; WebFetch only, never used for MCP. */
+  readonly ledger?: WebfetchLedger;
   /** Called only for an actual tighten / block. `applied` is whether the change was confirmed. Never alters a decision. */
   readonly observe?: (decision: Decision, applied: boolean) => void;
   /** Test-only paired evidence for one evaluate-hook invocation; never affects authorization. */
   readonly onEvaluateObservation?: (observation: GuardEvaluateObservation) => void;
 }
+
+const NO_LEDGER = new WebfetchLedger();
+const agentPolicyOf = (policy: ResolvedPolicy, subject: DecisionSubject): AgentPolicy | undefined =>
+  subject.kind === "MANAGED" && Object.hasOwn(policy.agents, subject.spec.id) ? policy.agents[subject.spec.id] : undefined;
 
 const SPECS: ReadonlyMap<string, AgentSpec> = new Map(AGENT_SPECS.map((s) => [s.id, s]));
 let evaluateObservationSequence = 0;
@@ -53,7 +69,7 @@ export function guardedRole(identity: Identity, state: (id: string) => AgentStat
   return current === "COLLIDED_DISPOSED" ? undefined : role;
 }
 
-/** The Resolver subject for an identity. */
+/** The decision subject for an identity. */
 function subjectFor(identity: Identity, state: (id: string) => AgentState): DecisionSubject {
   if (identity.kind === "UNIDENTIFIED") return { kind: "UNIDENTIFIED" };
   const spec = SPECS.get(identity.id);
@@ -125,7 +141,7 @@ function notifyEvaluateObservation(
  */
 export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise<void> {
   try {
-    const policy = deps.policy ?? DEFAULT_PERMISSION_POLICY;
+    const policy = deps.policy ?? DEFAULT_RESOLVED_POLICY;
     const received = event.effect;
     let subject: DecisionSubject;
     let id = "";
@@ -142,7 +158,14 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
     } catch {
       resources = undefined; // an unreadable resource list is never an allowed one
     }
-    const decision = resolveEvaluate(subject, event.action, received, policy, resources);
+    const agent = agentPolicyOf(policy, subject);
+    let webfetch: ReturnType<typeof webfetchViewFrom> | undefined;
+    try {
+      webfetch = webfetchViewFrom(event, subject.kind === "MANAGED" ? (subject.spec.id as AgentID) : undefined);
+    } catch {
+      webfetch = undefined; // unreadable source data is never evidence of a normal WebFetch
+    }
+    const decision = decideEvaluate(subject, { action: event.action, received, resources, webfetch }, agent, deps.ledger ?? NO_LEDGER);
     if (decision.disposition !== "TIGHTEN" || decision.freedom_decision === null) return;
     const target = decision.freedom_decision;
     let applied = false;
@@ -167,6 +190,22 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
 }
 
 /**
+ * Records a WebFetch tool call that was not blocked, so a later `webfetch` evaluate can be recognised as that call (spec 8.2).
+ * The record never changes a decision; a failure here only means the later evaluate cannot be confirmed (deny-side).
+ */
+function recordWebfetch(deps: GuardDeps, event: ExecuteBeforeEvent, tool: unknown, info: ReturnType<typeof readToolInfo>, subject: DecisionSubject, codemode: unknown): void {
+  if (deps.ledger === undefined || subject.kind !== "MANAGED" || typeof tool !== "string") return;
+  try {
+    if (permissionKey(tool, info) !== "webfetch") return;
+    const { sessionID, id } = event;
+    if (typeof sessionID !== "string" || typeof id !== "string") return;
+    deps.ledger.record(sessionID, id, { agent: subject.spec.id as AgentID, path: codemode === true ? "CODEMODE_TOOL" : "DIRECT" });
+  } catch {
+    // unrecorded: the later evaluate falls back to codemode.fetch
+  }
+}
+
+/**
  * `tool.hook("execute.before")`. Identity comes from `event.agent` only (spec 7). Rejects with `GUARD_BLOCKED`
  * for a guarded agent's tool outside its role's allowlist or denied by the owner policy, and for an UNIDENTIFIED
  * caller. The same rule applies to nested Code Mode calls (`codemode: true`). An allow/ask capability is never a
@@ -184,13 +223,19 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
   } catch {
     call = { codemode: true, input: undefined }; // unreadable call data fails closed
   }
-  const decision = resolveTool(
-    subjectFor(identity, (id) => deps.state(id)),
-    tool,
-    deps.policy ?? DEFAULT_PERMISSION_POLICY,
-    call,
-  );
-  if (decision.disposition !== "BLOCK") return;
+  let info: ReturnType<typeof readToolInfo> = {};
+  try {
+    info = readToolInfo(event.info);
+  } catch {
+    info = {};
+  }
+  const subject = subjectFor(identity, (id) => deps.state(id));
+  const policy = deps.policy ?? DEFAULT_RESOLVED_POLICY;
+  const decision = decideTool(subject, tool, info, call, agentPolicyOf(policy, subject), policy.source);
+  if (decision.disposition !== "BLOCK") {
+    recordWebfetch(deps, event, tool, info, subject, call.codemode);
+    return;
+  }
   notify(deps, decision, true);
   if (identity.kind === "UNIDENTIFIED") {
     throw new FreedomError("GUARD_BLOCKED", `tool ${String(tool)} called without an agent identity`, { tool });
@@ -225,7 +270,7 @@ const message = (e: unknown): string => {
 export async function installGuard(
   port: Pick<NativePort, "permissionHook" | "toolHook" | "sessionAgent">,
   registry: { state(id: string): AgentState },
-  policy: PermissionPolicy = DEFAULT_PERMISSION_POLICY,
+  policy: ResolvedPolicy = DEFAULT_RESOLVED_POLICY,
   observe?: GuardDeps["observe"],
   onEvaluateObservation?: GuardDeps["onEvaluateObservation"],
 ): Promise<GuardInstall> {
@@ -233,6 +278,7 @@ export async function installGuard(
     state: (id) => registry.state(id),
     sessionAgent: (id) => port.sessionAgent(id),
     policy,
+    ledger: new WebfetchLedger(),
     observe,
     onEvaluateObservation,
   };

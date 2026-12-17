@@ -1,7 +1,9 @@
-import { DEFAULT_PERMISSION_POLICY, rulesForAgent, type PermissionPolicy } from "../guard/policy.js";
+import { DEFAULT_RESOLVED_POLICY } from "../policy/legacy.js";
 import type { AgentEditor, NativePort, NativeRegistration } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
 import { AGENT_SPECS, type AgentSpec } from "./catalog.js";
+import type { AgentID, ResolvedPolicy } from "../policy/types.js";
+import type { Rule } from "../policy/match.js";
 import { checkIntegrity, hasFreedomTrace } from "./integrity.js";
 
 type Registration = NativeRegistration;
@@ -88,7 +90,7 @@ export class AgentRegistry {
   constructor(
     private readonly port: Pick<NativePort, "agentGet" | "agentTransform" | "agentUpdates">,
     private readonly onStreamLost?: () => void,
-    private readonly policy: PermissionPolicy = DEFAULT_PERMISSION_POLICY,
+    private readonly policy: ResolvedPolicy = DEFAULT_RESOLVED_POLICY,
   ) {
     for (const spec of AGENT_SPECS) {
       this.entries.set(spec.id, {
@@ -259,7 +261,7 @@ export class AgentRegistry {
     const read = await this.port.agentGet(entry.spec.id);
     if (!current()) return;
     if (!read.ok) return this.apply(entry, { state: "UNKNOWN" });
-    const fingerprint = checkIntegrity(entry.spec, read.agent);
+    const fingerprint = checkIntegrity(entry.spec, read.agent, this.expectedRules(entry.spec));
     if (fingerprint === "ABSENT") return this.apply(entry, { state: "MISSING" });
     if (fingerprint === "MATCH") return this.apply(entry, { state: "VERIFIED", mode: read.agent!.mode });
 
@@ -277,13 +279,22 @@ export class AgentRegistry {
     if (current()) this.apply(entry, outcome);
   }
 
+  /** The projected rules the host must hold for this agent. Unreadable policy yields a list that never matches (fail-closed). */
+  private expectedRules(spec: AgentSpec): readonly Rule[] {
+    try {
+      return projectAgentRules(this.policy, spec.id);
+    } catch {
+      return [{ action: "\u0000", resource: "\u0000", effect: "deny" }];
+    }
+  }
+
   /** Re-read only (never a second dispose). */
   private async afterDispose(entry: Entry): Promise<Outcome> {
     if (entry.disposeThrew) return { state: "UNRESOLVED" };
     const read = await this.port.agentGet(entry.spec.id);
     if (!read.ok) return { state: "UNRESOLVED" };
     if (read.agent === undefined) return { state: "MISSING" };
-    if (hasFreedomTrace(entry.spec, read.agent)) return { state: "UNRESOLVED" };
+    if (hasFreedomTrace(entry.spec, read.agent, this.expectedRules(entry.spec))) return { state: "UNRESOLVED" };
     return { state: "COLLIDED_DISPOSED" };
   }
 
@@ -304,18 +315,25 @@ function attempt(dispose: () => Promise<void>): Promise<boolean> {
 }
 
 /** One spec per transform. Never overwrites an id that already exists in the editor. No model is set. */
-function applySpec(editor: AgentEditor, spec: AgentSpec, policy: PermissionPolicy): void {
+function applySpec(editor: AgentEditor, spec: AgentSpec, policy: ResolvedPolicy): void {
   try {
     if (editor.get(spec.id) !== undefined) return;
     editor.update(spec.id, (agent) => {
       agent.description = spec.description;
       agent.mode = spec.mode;
       agent.system = spec.system;
-      agent.permissions = rulesForAgent(spec, policy).map((r) => ({ action: r.action, resource: r.resource, effect: r.effect }));
+      agent.permissions = projectAgentRules(policy, spec.id).map((r) => ({ action: r.action, resource: r.resource, effect: r.effect }));
       if (spec.steps !== undefined) agent.steps = spec.steps;
     });
   } catch {
     // A throwing transform would detach every registration of this plugin (core/src/state.ts `disable`),
     // including guard hooks. Contain it: the agent then reads as absent or mismatched (fail-closed).
   }
+}
+
+/** The Native rule list projected into an agent definition. Throws for an agent the policy does not cover (fail-closed). */
+export function projectAgentRules(policy: ResolvedPolicy, id: AgentID): readonly Rule[] {
+  const agent = Object.hasOwn(policy.agents, id) ? policy.agents[id] : undefined;
+  if (agent === undefined) throw new Error("no policy for agent");
+  return agent.rules;
 }

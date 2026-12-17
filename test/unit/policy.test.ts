@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AGENT_SPECS } from "../../src/agents/catalog.js";
 import { rulesFor } from "../../src/guard/matrix.js";
 import { nativeFetchRules } from "../../src/guard/fetch-url.js";
-import { DEFAULT_PERMISSION_POLICY, fetchAllowFor, ownerEffect, parsePermissionPolicy, rulesForAgent } from "../../src/guard/policy.js";
+import { DEFAULT_PERMISSION_POLICY, fetchAllowFor, ownerEffect, parsePermissionPolicy, rulesForAgent } from "../support/v06-oracle/policy.js";
 
 const spec = (id: string) => {
   const s = AGENT_SPECS.find((x) => x.id === id);

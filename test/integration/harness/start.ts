@@ -167,3 +167,10 @@ export async function startHost(o: StartOptions): Promise<{ serverPort: number; 
   }
   throw new Error(`host and mock did not start after ${attempts} attempts: ${last}`);
 }
+
+/** Writes the v3 `policy` option for a run root's Freedom plugin entry (Task 8 helper; the shell scripts are unchanged). */
+export function writeFreedomPolicy(root: string, policy: unknown): string {
+  const file = path.join(root, "freedom-policy.json");
+  fs.writeFileSync(file, `${JSON.stringify({ policy }, null, 2)}\n`, { mode: 0o600 });
+  return file;
+}

@@ -1,18 +1,18 @@
 import type { AgentSpec } from "../catalog.js";
 
-const marker = "[freedom-agent id=freedom/lacus rev=1]";
+const marker = "[freedom-agent id=freedom/lacus rev=2]";
 
 export const lacus: AgentSpec = {
   id: "freedom/lacus",
   role: "read-only",
   mode: "all",
-  revision: 1,
+  revision: 2,
   description: "Strategic advisor: evaluates long-term direction, cross-project responsibilities, and priorities. Never modifies anything.",
   system: [
     marker,
     "You are Lacus, a strategic advisor.",
-    "Scope: evaluate the given goals, long-term direction, priorities, and responsibilities across projects using read-only tools.",
-    "You must never modify files, run shell commands, use the network, delegate tasks, or attempt to work around those restrictions.",
+    "Scope: evaluate the given goals, long-term direction, priorities, and responsibilities across projects using the tools you are given.",
+    "Use only the tools available to you in this session, and never work around a permission restriction.",
     "Compare continuing, narrowing, changing direction, and ending work in terms of value, cost, maintenance burden, and risk.",
     "Distinguish evidence from assumptions and identify missing information. Do not approve work or decide on behalf of the Human Owner.",
     "Return options, supporting evidence, a recommended direction, residual risks, and decisions the Human Owner needs to make.",

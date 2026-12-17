@@ -407,7 +407,7 @@ describe("permissions option", () => {
     expect(lines[100]).toBe("[freedom] observation limit reached: further decisions are not logged");
     expect(lines.join("\n")).not.toMatch(/SECRET|secret|s3cret/);
     const first = JSON.parse(lines[0]!.replace("[freedom] ", "")) as Record<string, unknown>;
-    expect(first).toMatchObject({ stage: "evaluate", agent: "freedom/kira", capability: "filesystem.edit", reason: "OWNER_RESTRICTION", disposition: "TIGHTEN", applied: true, final_host_effect: "UNKNOWN" });
+    expect(first).toMatchObject({ stage: "evaluate", agent: "freedom/kira", key_class: "NATIVE_ASSERTING", reason: "PROFILE_CEILING", disposition: "TIGHTEN", applied: true, final_host_effect: "UNKNOWN" });
     spy.mockRestore();
   });
 
@@ -421,9 +421,9 @@ describe("permissions option", () => {
     const lines = logged(spy);
     expect(lines).toHaveLength(2);
     expect(lines.join("\n")).not.toMatch(/https|evil|SECRETPATH|docs\.freedom/);
-    expect(lines.map((l) => (JSON.parse(l.replace("[freedom] ", "")) as { capability: string; reason: string; applied: boolean }))).toEqual([
-      expect.objectContaining({ capability: "research.fetch", reason: "AGENT_UNVERIFIED", applied: true }),
-      expect.objectContaining({ capability: "research.fetch", reason: "ASK_NOT_SUPPORTED", applied: true }),
+    expect(lines.map((l) => (JSON.parse(l.replace("[freedom] ", "")) as { key_class: string; reason: string; applied: boolean }))).toEqual([
+      expect.objectContaining({ key_class: "NATIVE_ASSERTING", reason: "AGENT_UNVERIFIED", applied: true }),
+      expect.objectContaining({ key_class: "NATIVE_ASSERTING", reason: "ASK_NOT_SUPPORTED", applied: true }),
     ]);
     spy.mockRestore();
   });
@@ -460,14 +460,14 @@ describe("permissions option", () => {
       const trace = JSON.parse(traces[0]!) as {
         correlationID: string;
         event: { sessionID: string; resources: string[]; effect: string };
-        decision: { capability: string; freedom_decision: string; applied: boolean };
+        decision: { key_class: string; freedom_decision: string; applied: boolean };
       };
       expect(trace.correlationID).toMatch(/^evaluate-\d+$/);
       expect(trace.event).toMatchObject({ sessionID: "test-session", resources: event.resources, effect: "deny" });
-      expect(trace.decision).toMatchObject({ capability: "research.fetch", freedom_decision: "deny", applied: true });
+      expect(trace.decision).toMatchObject({ key_class: "NATIVE_ASSERTING", freedom_decision: "deny", applied: true });
       expect(fs.statSync(traceFile).mode & 0o077).toBe(0);
       const publicLog = logged(spy).filter((line) => line.startsWith("[freedom] {")).join("\n");
-      expect(publicLog).toContain('"capability":"research.fetch"');
+      expect(publicLog).toContain('"key_class":"NATIVE_ASSERTING"');
       expect(publicLog).not.toContain("evil.test");
     } finally {
       if (previous.home === undefined) delete process.env.HOME;

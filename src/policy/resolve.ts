@@ -1,0 +1,105 @@
+import { AGENT_SPECS, type AgentSpec } from "../agents/catalog.js";
+import { nativeFetchRules } from "../guard/fetch-url.js";
+import { BUILTIN_PROFILES, COMPAT_PROFILES } from "./builtin.js";
+import type { Rule } from "./match.js";
+import type { McpRuleInput, PolicyDocument, ProfileBody } from "./schema.js";
+import type { AgentPolicy, McpBinding, ResolvedPolicy } from "./types.js";
+
+/** Namespace of an MCP server as the host derives it: every character outside [a-zA-Z0-9_-] becomes `_` (spec H-5). */
+export const normalizeNamespace = (server: string): string => server.replace(/[^a-zA-Z0-9_-]/g, "_");
+/** Tool-name pattern: like the namespace, but `*` and `?` are kept. */
+export const normalizeToolPattern = (tool: string): string => tool.replace(/[^a-zA-Z0-9_*?-]/g, "_");
+
+/** Fixed HOLD (spec 9): never released by configuration. */
+export const HOLD_ACTIONS: readonly string[] = Object.freeze(["freedom_prepare_session"]);
+export const holdRules = (): readonly Rule[] => HOLD_ACTIONS.map((action) => ({ action, resource: "*", effect: "deny" as const }));
+
+export const MAX_RESOLVED_RULES = 512;
+export const COMPAT_WARNING = "policy: a v0.6 compatibility profile is combined with other profiles; later rules may cancel earlier ones";
+
+const BASE_DENY: Rule = { action: "*", resource: "*", effect: "deny" };
+
+const projectMcp = (m: McpRuleInput): { rule: Rule; binding: McpBinding } => {
+  const namespace = normalizeNamespace(m.server);
+  const action = `${namespace}_${normalizeToolPattern(m.tool)}`;
+  return { rule: { action, resource: "*", effect: m.effect }, binding: { namespace, action, effect: m.effect } };
+};
+
+/** Depth-first, parents before children, left to right, first occurrence kept. */
+function linearize(name: string, doc: PolicyDocument, seen: Set<string>, out: string[]): void {
+  if (seen.has(name)) return;
+  seen.add(name);
+  const def = doc.profiles.get(name);
+  if (def !== undefined) for (const parent of def.extends) linearize(parent, doc, seen, out);
+  out.push(name);
+}
+
+const defaultProfileFor = (spec: AgentSpec): string => (spec.role === "implementer" ? "freedom:v06-implementer" : "freedom:v06-read-only");
+
+function resolveAgent(spec: AgentSpec, doc: PolicyDocument, warnings: Set<string>): AgentPolicy | string {
+  const override = doc.agents.get(spec.id);
+  const root = override?.profile ?? doc.default ?? defaultProfileFor(spec);
+  const chain: string[] = [];
+  linearize(root, doc, new Set(), chain);
+  if (chain.length > 1 && chain.some((n) => COMPAT_PROFILES.has(n))) warnings.add(COMPAT_WARNING);
+
+  const rules: Rule[] = [BASE_DENY];
+  const mcp: McpBinding[] = [];
+  const prefixes: string[] = [];
+  let codemodeFetch: "deny" | "rules" = "deny";
+
+  const apply = (body: ProfileBody): void => {
+    rules.push(...body.rules);
+    for (const m of body.mcp) {
+      const p = projectMcp(m);
+      rules.push(p.rule);
+      mcp.push(p.binding);
+    }
+    for (const p of body.prefixes) if (!prefixes.includes(p)) prefixes.push(p);
+    if (body.codemodeFetch !== undefined) codemodeFetch = body.codemodeFetch;
+  };
+  for (const name of chain) {
+    const builtin = BUILTIN_PROFILES.get(name);
+    if (builtin !== undefined) rules.push(...builtin);
+    else apply(doc.profiles.get(name)!);
+  }
+  if (override !== undefined) apply(override);
+  rules.push(...nativeFetchRules(prefixes), ...holdRules());
+  if (rules.length > MAX_RESOLVED_RULES) return "an agent resolves to more than 512 rules";
+
+  return Object.freeze({
+    rules: Object.freeze(rules.map((r) => Object.freeze({ action: r.action, resource: r.resource, effect: r.effect }))),
+    mcp: Object.freeze(mcp.map((b) => Object.freeze({ ...b }))),
+    fetchPrefixes: Object.freeze([...prefixes]),
+    codemodeFetch,
+  });
+}
+
+/** Namespace collisions are configuration-wide, including declarations in profiles not currently assigned. */
+function hasNamespaceCollision(doc: PolicyDocument): boolean {
+  const rawByNamespace = new Map<string, string>();
+  const allMcp = [
+    ...[...doc.profiles.values()].flatMap((profile) => profile.mcp),
+    ...[...doc.agents.values()].flatMap((override) => override.mcp),
+  ];
+  for (const m of allMcp) {
+    const namespace = normalizeNamespace(m.server);
+    const previous = rawByNamespace.get(namespace);
+    if (previous !== undefined && previous !== m.server) return true;
+    rawByNamespace.set(namespace, m.server);
+  }
+  return false;
+}
+
+/** Resolves a validated document into per-agent policy, or returns a fixed error text. The result is deeply frozen. */
+export function resolveDocument(doc: PolicyDocument): ResolvedPolicy | string {
+  if (hasNamespaceCollision(doc)) return "two mcp servers normalise to the same namespace";
+  const agents: Record<string, AgentPolicy> = {};
+  const warnings = new Set<string>();
+  for (const spec of AGENT_SPECS) {
+    const r = resolveAgent(spec, doc, warnings);
+    if (typeof r === "string") return r;
+    agents[spec.id] = r;
+  }
+  return Object.freeze({ agents: Object.freeze(agents), observe: doc.observe, source: "v3" as const, warnings: Object.freeze([...warnings]) });
+}

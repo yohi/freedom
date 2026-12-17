@@ -7,7 +7,7 @@ import {
   invariantFor,
   isRestrictableCapabilityID,
   type CapabilityID,
-} from "../../src/guard/capabilities.js";
+} from "../support/v06-oracle/capabilities.js";
 import { rulesFor, type Role } from "../../src/guard/matrix.js";
 
 const IDS: CapabilityID[] = [

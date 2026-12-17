@@ -61,12 +61,18 @@ intended to be available as a GitHub Release asset.
 - Options: `allowedDirectories` (validated, but no effect while Session
   Preparation is on hold) and `permissions` (restrict-only, see
   [Owner permission policy](#owner-permission-policy)).
+- Option `policy` (Permission Architecture v3, unreleased): Owner-defined
+  permission profiles for all eight agents, set by configuration only. See
+  [Permission Architecture v3](#permission-architecture-v3). `policy` and
+  `permissions` cannot be combined.
 - Unknown option keys: Freedom logs an error and registers nothing.
-- No option widens permissions, disables the guard, or enables Session
-  Preparation. The one exception is `permissions.enable`, which lets only
-  `freedom/erica` use `webfetch` for URLs inside an Owner allowlist
-  (see [Research fetch](#research-fetch-erica)). An invalid `permissions` value is rejected as a whole: nothing
-  is registered and there is no silent fallback to the defaults.
+- When `policy` is not set, no option widens permissions, disables the guard,
+  or enables Session Preparation. The `permissions.enable` exception lets only
+  `freedom/erica` use `webfetch` for URLs inside an Owner allowlist (see
+  [Research fetch](#research-fetch-erica)). This restriction does not apply
+  when `policy` is set: its profiles can change each agent's permission rules.
+  An invalid `permissions` value is rejected as a whole: nothing is registered
+  and there is no silent fallback to the defaults.
 
 ## Usage
 
@@ -80,13 +86,40 @@ remain eligible targets for the native `subagent` tool:
   host invokes its native `subagent` tool; the host controls child sessions,
   background execution, notifications, cancellation, and model selection.
 
-The role-based Permission Guard applies in both primary and child-session use.
-Kira can edit and its shell requests require approval. Andrew, Meyrin, Lacus,
-Cagalli, Athrun, Mu, and Erica are read-only. Read-only is not an OS sandbox,
-and later plugin hooks or user resource policies retain the limitations
-described below.
+The Permission Guard applies in both primary and child-session use. When
+`policy` is not set, Kira can edit and its shell requests require approval;
+Andrew, Meyrin, Lacus, Cagalli, Athrun, Mu, and Erica are read-only. These
+role-based restrictions do not apply when `policy` is set: the Owner-defined
+rules control permissions. Read-only is not an OS sandbox, and later plugin
+hooks or user resource policies retain the limitations described below.
+
+## Permission Architecture v3
+
+Status: implemented on the `feature/permission-v3` branch and **not released**.
+Runtime acceptance is incomplete: some paths remain unverified, while the
+observed pinned-host gates are listed separately in
+[the guide](docs/permission-v3.md#gate-results).
+
+With the new `policy` option the Owner defines profiles (inheritance, default,
+per-agent assignment and override). Freedom resolves them into native
+OpenCode permission rules for all eight agents and adds only a small guard:
+fixed HOLD, per-action ceilings, assert-less tools, MCP namespace checks,
+strict fetch prefixes and the Code Mode `fetch` policy. New MCP servers, tools
+and web policies are configuration, not releases. Without `policy` everything
+below (the v0.6.0 behaviour and `permissions`) is unchanged. The profile
+rules replace the fixed role limits **only when `policy` is set**; prompts no
+longer state permissions.
+
+Guarantee scope: the action ceiling is per action, not a resource-level
+guarantee; Freedom enforces extra resource-level checks only for strict URL
+prefixes and per-server `mcp` rules. See
+[docs/permission-v3.md](docs/permission-v3.md) for the schema, migration,
+rollback, examples, residual risks and the observation log contract.
 
 ## Permissions
+
+The sections below describe the v0.6.0 behaviour and the `permissions`
+option, which apply when `policy` is not set.
 
 Summary of the Permission Matrix ([spec section 7][spec]). Rules are
 last-match-wins, and the baseline is `* deny`.

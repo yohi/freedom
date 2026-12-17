@@ -50,6 +50,8 @@ export interface ExecuteBeforeEvent {
   readonly messageID: string;
   readonly id: string;
   input: unknown;
+  /** `Tool.Info` of the tool being called (public type). Read only through `readToolInfo`: it may be absent or unreadable. */
+  readonly info?: unknown;
 }
 
 /** `agent: undefined` means the read succeeded and the agent is absent. */
