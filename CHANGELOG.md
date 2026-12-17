@@ -13,6 +13,27 @@
   Search, MCP and Owner `ask` stay on hold; see the README for limits and
   initial use conditions.
 
+## [0.7.0](https://github.com/yohi/freedom/compare/v0.6.0...v0.7.0) (2026-12-17)
+
+
+### Features
+
+* **permission:** v3共通Permission Engineの実装成果を保全 ([edfd4f9](https://github.com/yohi/freedom/commit/edfd4f924c33806be146cc1b3810f2e1b3764ed0))
+* **permission:** 設定駆動のPermission Architecture v3を導入 ([044e2f1](https://github.com/yohi/freedom/commit/044e2f148c46505dff6d1a4ea5d309b7e4251136))
+
+
+### Bug Fixes
+
+* **ci:** Docker隔離でRuntime検証を実行 ([21e034b](https://github.com/yohi/freedom/commit/21e034b6e5084cc6d01ffddca69a6f83e6cd02dd))
+* **ci:** Sonar向けDockerfileを明確化 ([76f9035](https://github.com/yohi/freedom/commit/76f9035ae42881fb2ed5ce713572ce81ae6fa49e))
+* **ci:** 固定Host CacheをHOME外に配置 ([e650517](https://github.com/yohi/freedom/commit/e650517e70bfc90de2d85f86c971428cf45ad145))
+* **ci:** 固定Hostと隔離条件を満たすRuntime検証を実行 ([fb16490](https://github.com/yohi/freedom/commit/fb16490aac336f189c0dc9fe9bdf43bf6003c296))
+* **permissions:** tool判定とpolicy解決の境界を修正 ([f76c470](https://github.com/yohi/freedom/commit/f76c470f067227afd86fd08d7b2c4d9128efedc7))
+* SonarCloud品質ゲート指摘に対応 ([2850451](https://github.com/yohi/freedom/commit/28504517e90f22400b0d730d4085d2c5b5809130))
+* SonarCloud品質ゲート指摘を修正 ([6c0333c](https://github.com/yohi/freedom/commit/6c0333c3b9a6694450a2efad1ec12163a63348a3))
+* Sonar重複コード指摘を解消 ([ab9bdaf](https://github.com/yohi/freedom/commit/ab9bdaf869947492ad2ef72c890cd5e66fcaad1c))
+* 一時作業ディレクトリを非公開化 ([ff365d6](https://github.com/yohi/freedom/commit/ff365d68f7cfe52dc5b4d408e3016211acff8d43))
+
 ## [0.6.0](https://github.com/yohi/freedom/compare/v0.5.0...v0.6.0) (2026-12-15)
 
 
