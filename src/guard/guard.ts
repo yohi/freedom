@@ -1,14 +1,16 @@
-import { AGENT_SPECS, type AgentSpec } from "../agents/catalog.js";
+import { ALL_AGENT_SPECS, type AnyAgentSpec } from "../agents/catalog.js";
 import { FreedomError } from "../errors.js";
 import type { EvaluateEvent, ExecuteBeforeEvent, NativePort, NativeRegistration } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
 import { DEFAULT_RESOLVED_POLICY } from "../policy/legacy.js";
 import type { AgentID, AgentPolicy, ResolvedPolicy } from "../policy/types.js";
-import type { Role } from "./matrix.js";
+import type { OrchestratorRole, Role } from "./matrix.js";
 import {
   WebfetchLedger,
   decideEvaluate,
   decideTool,
+  delegationTargets,
+  isDelegation,
   permissionKey,
   readToolInfo,
   webfetchViewFrom,
@@ -29,6 +31,8 @@ export interface GuardEvaluateObservation {
 export interface GuardDeps {
   /** The registry's per-agent state (spec 6.4). */
   state(id: string): AgentState;
+  /** The state after pending rechecks settled. Used only for the target of an orchestrator's delegation; absent = unverified. */
+  status?(id: string): Promise<{ state: AgentState }>;
   sessionAgent: NativePort["sessionAgent"];
   /** The same immutable policy snapshot the registry projects into the native rules. Defaults to the v0.6.0 behaviour. */
   readonly policy?: ResolvedPolicy;
@@ -44,7 +48,7 @@ const NO_LEDGER = new WebfetchLedger();
 const agentPolicyOf = (policy: ResolvedPolicy, subject: DecisionSubject): AgentPolicy | undefined =>
   subject.kind === "MANAGED" && Object.hasOwn(policy.agents, subject.spec.id) ? policy.agents[subject.spec.id] : undefined;
 
-const SPECS: ReadonlyMap<string, AgentSpec> = new Map(AGENT_SPECS.map((s) => [s.id, s]));
+const SPECS: ReadonlyMap<string, AnyAgentSpec> = new Map(ALL_AGENT_SPECS.map((s) => [s.id, s]));
 let evaluateObservationSequence = 0;
 
 export function classify(agentID: string | undefined): Identity {
@@ -56,7 +60,7 @@ export function classify(agentID: string | undefined): Identity {
  * The role to enforce, per the spec 6.4 table: every state except COLLIDED_DISPOSED is guarded. A state that
  * cannot be read is treated as unconfirmed, so the agent stays guarded (fail-closed).
  */
-export function guardedRole(identity: Identity, state: (id: string) => AgentState): Role | undefined {
+export function guardedRole(identity: Identity, state: (id: string) => AgentState): Role | OrchestratorRole | undefined {
   if (identity.kind !== "FREEDOM") return undefined;
   const role = SPECS.get(identity.id)?.role;
   if (role === undefined) return undefined;
@@ -70,10 +74,12 @@ export function guardedRole(identity: Identity, state: (id: string) => AgentStat
 }
 
 /** The decision subject for an identity. */
-function subjectFor(identity: Identity, state: (id: string) => AgentState): DecisionSubject {
+function subjectFor(identity: Identity, state: (id: string) => AgentState, policy: ResolvedPolicy): DecisionSubject {
   if (identity.kind === "UNIDENTIFIED") return { kind: "UNIDENTIFIED" };
   const spec = SPECS.get(identity.id);
   if (identity.kind === "NON_FREEDOM" || spec === undefined) return { kind: "NON_FREEDOM" };
+  // Not opted in: Freedom registered no such agent, so one with this ID is the user's own.
+  if (spec.role === "orchestrator" && !Object.hasOwn(policy.agents, spec.id)) return { kind: "NON_FREEDOM" };
   let current: AgentState = "UNKNOWN";
   try {
     current = state(identity.id);
@@ -82,6 +88,19 @@ function subjectFor(identity: Identity, state: (id: string) => AgentState): Deci
   }
   if (current === "COLLIDED_DISPOSED") return { kind: "COLLIDED_DISPOSED" };
   return { kind: "MANAGED", spec, registryVerified: current === "VERIFIED" };
+}
+
+/** Whether every target is a verified Freedom definition. A failed read is not a verification. */
+async function delegatesVerified(deps: GuardDeps, targets: unknown): Promise<boolean> {
+  if (deps.status === undefined || !Array.isArray(targets)) return false;
+  try {
+    for (const id of targets as unknown[]) {
+      if (typeof id !== "string" || (await deps.status(id)).state !== "VERIFIED") return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The message for a tightened effect: fixed text plus the agent id and the action name, as before. */
@@ -147,7 +166,7 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
     let id = "";
     try {
       const identity = await resolveEvaluateIdentity(event, deps);
-      subject = subjectFor(identity, (x) => deps.state(x));
+      subject = subjectFor(identity, (x) => deps.state(x), policy);
       if (identity.kind === "FREEDOM") id = identity.id;
     } catch {
       subject = { kind: "UNIDENTIFIED" };
@@ -165,7 +184,13 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
     } catch {
       webfetch = undefined; // unreadable source data is never evidence of a normal WebFetch
     }
-    const decision = decideEvaluate(subject, { action: event.action, received, resources, webfetch }, agent, deps.ledger ?? NO_LEDGER);
+    const verified = isDelegation(subject, event.action) ? await delegatesVerified(deps, resources) : undefined;
+    const decision = decideEvaluate(
+      subject,
+      { action: event.action, received, resources, webfetch, delegatesVerified: verified },
+      agent,
+      deps.ledger ?? NO_LEDGER,
+    );
     if (decision.disposition !== "TIGHTEN" || decision.freedom_decision === null) return;
     const target = decision.freedom_decision;
     let applied = false;
@@ -229,9 +254,12 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
   } catch {
     info = {};
   }
-  const subject = subjectFor(identity, (id) => deps.state(id));
   const policy = deps.policy ?? DEFAULT_RESOLVED_POLICY;
-  const decision = decideTool(subject, tool, info, call, agentPolicyOf(policy, subject), policy.source);
+  const subject = subjectFor(identity, (id) => deps.state(id), policy);
+  const verified = typeof tool === "string" && isDelegation(subject, permissionKey(tool, info))
+    ? await delegatesVerified(deps, delegationTargets(call.input))
+    : undefined;
+  const decision = decideTool(subject, tool, info, { ...call, delegatesVerified: verified }, agentPolicyOf(policy, subject), policy.source);
   if (decision.disposition !== "BLOCK") {
     recordWebfetch(deps, event, tool, info, subject, call.codemode);
     return;
@@ -269,13 +297,14 @@ const message = (e: unknown): string => {
  */
 export async function installGuard(
   port: Pick<NativePort, "permissionHook" | "toolHook" | "sessionAgent">,
-  registry: { state(id: string): AgentState },
+  registry: Pick<GuardDeps, "state" | "status">,
   policy: ResolvedPolicy = DEFAULT_RESOLVED_POLICY,
   observe?: GuardDeps["observe"],
   onEvaluateObservation?: GuardDeps["onEvaluateObservation"],
 ): Promise<GuardInstall> {
   const deps: GuardDeps = {
     state: (id) => registry.state(id),
+    ...(registry.status !== undefined ? { status: (id: string) => registry.status!(id) } : {}),
     sessionAgent: (id) => port.sessionAgent(id),
     policy,
     ledger: new WebfetchLedger(),

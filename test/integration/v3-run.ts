@@ -39,6 +39,8 @@ export interface V3Options {
   mcp?: Record<string, "default" | "a" | "a_b">;
   /** MCP server `codemode` flag. Host default is true (a direct call is then repaired into a Code Mode call); false = direct tools. Default here: false. */
   mcpCodemode?: boolean;
+  /** Host `experimental` config, such as the off-by-default `todo` tool. */
+  experimental?: Record<string, unknown>;
   cases: V3Case[];
   /** Tools the explicit deny fixture rejects (F-4 (C) only). */
   deny?: string[];
@@ -160,6 +162,7 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
         },
         permissions: o.permissions ?? [],
         ...(o.agents ? { agents: o.agents } : {}),
+        ...(o.experimental ? { experimental: o.experimental } : {}),
         ...(Object.keys(servers).length > 0 ? { mcp: { servers } } : {}),
         plugins: [
           ...(o.freedom === null ? [] : [o.freedom === undefined ? { package: pkgDir } : { package: pkgDir, options: o.freedom }]),

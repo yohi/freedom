@@ -1,5 +1,7 @@
 export type Role = "implementer" | "read-only";
+export type OrchestratorRole = "orchestrator";
 export type { Rule, Effect } from "../policy/match.js";
+import { AGENT_SPECS } from "../agents/catalog.js";
 import type { Rule } from "../policy/match.js";
 
 const r = (action: string, resource: string, effect: Rule["effect"]): Readonly<Rule> =>
@@ -27,7 +29,7 @@ const denies: readonly Readonly<Rule>[] = [
   r("websearch", "*", "deny"),
 ];
 
-const RULES: Readonly<Record<Role, readonly Readonly<Rule>[]>> = Object.freeze({
+const RULES: Readonly<Record<Role | OrchestratorRole, readonly Readonly<Rule>[]>> = Object.freeze({
   implementer: Object.freeze([
     ...common,
     r("edit", "*", "allow"),
@@ -37,6 +39,8 @@ const RULES: Readonly<Record<Role, readonly Readonly<Rule>[]>> = Object.freeze({
     ...denies,
   ]),
   "read-only": Object.freeze([...common, r("edit", "*", "deny"), r("shell", "*", "deny"), ...denies]),
+  // Everything not listed stays under the base deny. `todowrite` only returns the list it is given (host v2.5.1).
+  orchestrator: Object.freeze([...common, r("todowrite", "*", "allow"), ...AGENT_SPECS.map((s) => r("subagent", s.id, "allow"))]),
 });
 
-export const rulesFor = (role: Role): readonly Rule[] => RULES[role];
+export const rulesFor = (role: Role | OrchestratorRole): readonly Rule[] => RULES[role];

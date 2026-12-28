@@ -52,7 +52,9 @@ no agent and no guard; nothing silently falls back.
   profile, `extends` nesting at most 8, `webfetch.prefixes` at most 32.
 - Agent IDs: `freedom/kira`, `freedom/andrew`, `freedom/meyrin`,
   `freedom/lacus`, `freedom/cagalli`, `freedom/athrun`, `freedom/mu`,
-  `freedom/erica`. An unknown ID is invalid.
+  `freedom/erica`, and `freedom/murrue`. An unknown ID is invalid.
+- An `agents."freedom/murrue"` entry (it may be `{}`) also registers the
+  orchestrator. Without it Murrue does not exist.
 - Error messages never echo configuration text.
 
 ## Built-in profiles
@@ -62,6 +64,7 @@ no agent and no guard; nothing silently falls back.
 | `freedom:v06-base` | v0.6.0 common rules without the base deny. A part. |
 | `freedom:v06-implementer` | Exactly the v0.6.0 rules for Kira. |
 | `freedom:v06-read-only` | Exactly the v0.6.0 rules for the other agents. |
+| `freedom:orchestrator` | Murrue's default: `freedom:v06-base`, `todowrite`, and `subagent` for the eight specialists. |
 | `freedom:none` | No rules (only the base deny applies). |
 
 The `freedom:` prefix is reserved; you cannot define or redefine it. The two
@@ -79,11 +82,14 @@ Per agent, the final rule list is, in order (the last matching rule wins):
    left to right, first occurrence kept): its `rules`, then its projected `mcp`;
 3. the agent override `rules` and `mcp`;
 4. the strict URL prefix rules (`webfetch.prefixes`);
-5. the fixed HOLD deny for `freedom_prepare_session`.
+5. for `freedom/murrue` only, a fixed ceiling: `edit` and `shell` deny, and
+   `subagent` deny for everything but the eight specialists;
+6. the fixed HOLD deny for `freedom_prepare_session`.
 
 The agent's profile is `agents.<id>.profile`, else `default`, else the v0.6.0
 profile for that agent's role (so choosing v3 never widens an agent you did not
-assign). Scalars (`codemode.fetch`) take the last value; arrays concatenate and
+assign). Murrue skips `default`: without its own `profile` it uses
+`freedom:orchestrator`. Scalars (`codemode.fetch`) take the last value; arrays concatenate and
 `prefixes` are de-duplicated.
 
 ## Migration from `permissions`
@@ -264,6 +270,10 @@ revoke access: deny the action, restart, and cancel resumable runs and jobs.
   in the same action may allow more paths, URLs or commands.
 - **Freedom-enforced extras.** Only strict URL prefixes and per-server `mcp`
   resolution. Nothing else is enforced at resource level.
+- **Murrue's delegation.** Guaranteed: the guard compares the actual target
+  agent ID with the eight specialists and requires that agent's definition to be
+  verified, whatever host-wide rules allow. Not guaranteed: a plugin hook that
+  runs later, or what a specialist does within its own permissions.
 - **Tools that never ask** (`execute`, third-party and some built-in tools).
   Guaranteed: allow or deny for the whole tool. Not guaranteed: `ask`; a
   partial resource denial denies the whole tool.

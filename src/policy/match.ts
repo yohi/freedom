@@ -51,6 +51,15 @@ export function reachableEffects(rules: readonly Rule[], action: string): Readon
   return set;
 }
 
+/** The effect of the last rule matching this exact resource (ask when none does). For actions whose resource is not a path. */
+export function effectFor(rules: readonly Rule[], action: string, resource: string): Effect {
+  let effect: Effect = "ask";
+  for (const rule of rules) {
+    if (actionMatches(rule, action) && wildcardMatch(resource, rule.resource, false)) effect = rule.effect;
+  }
+  return effect;
+}
+
 /** allow > ask > deny. An empty set reads as deny (fail closed). */
 export function mostPermissive(set: ReadonlySet<Effect>): Effect {
   if (set.has("allow")) return "allow";

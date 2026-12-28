@@ -1,5 +1,5 @@
 import { rulesFor, type Rule } from "../guard/matrix.js";
-import { markerFor, type AgentSpec } from "./catalog.js";
+import { markerFor, type AnyAgentSpec } from "./catalog.js";
 
 export { markerFor };
 
@@ -27,7 +27,7 @@ const hasRulePrefix = (view: AgentView, expected: readonly Rule[]): boolean => {
  * prompt must be identical, not just the marker line.
  */
 export const checkIntegrity = (
-  spec: AgentSpec,
+  spec: AnyAgentSpec,
   view: AgentView | undefined,
   expected: readonly Rule[] = rulesFor(spec.role),
 ): FingerprintResult => {
@@ -40,7 +40,7 @@ export const checkIntegrity = (
 };
 
 /** True if any marker line or the Freedom rule prefix is present (used to confirm disposal). */
-export const hasFreedomTrace = (spec: AgentSpec, view: AgentView, expected: readonly Rule[] = rulesFor(spec.role)): boolean => {
+export const hasFreedomTrace = (spec: AnyAgentSpec, view: AgentView, expected: readonly Rule[] = rulesFor(spec.role)): boolean => {
   const needle = `[freedom-agent id=${spec.id} `;
   if (view.system?.split("\n").some((line) => line.includes(needle))) return true;
   return hasRulePrefix(view, expected);

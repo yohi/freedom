@@ -25,6 +25,9 @@ do not modify files, run shell commands, delegate work, use external tools, or
 approve work on the Human Owner's behalf. They are optional specialists, not
 mandatory approval stages or an orchestrator.
 
+A ninth agent, the orchestrator `freedom/murrue`, is registered only when you
+opt in (see [Orchestrator](#orchestrator-murrue-opt-in)).
+
 Each has role-based permissions enforced by the Permission Guard. No model is
 fixed, so the host's model selection applies. It works without Justice.
 
@@ -92,6 +95,52 @@ Andrew, Meyrin, Lacus, Cagalli, Athrun, Mu, and Erica are read-only. These
 role-based restrictions do not apply when `policy` is set: the Owner-defined
 rules control permissions. Read-only is not an OS sandbox, and later plugin
 hooks or user resource policies retain the limitations described below.
+
+## Orchestrator (Murrue, opt-in)
+
+`freedom/murrue` is a native primary agent for requirements, design, planning,
+delegation and checking evidence. It leaves edits, tests and commands to the
+eight specialists. OpenCode's default agent and the native Build agent are
+unchanged; select Murrue yourself.
+
+To enable it, add an entry (it may be empty) to `policy.agents` and restart:
+
+```jsonc
+{
+  "package": "@yohi/freedom@<version>",
+  "options": {
+    "policy": {
+      "version": 3,
+      "agents": { "freedom/murrue": {} }
+    }
+  }
+}
+```
+
+`policy` and the older `permissions` option cannot be combined. If you use
+`permissions`, first rewrite it as `policy`
+([migration](docs/permission-v3.md#migration-from-permissions)). Without the
+entry nothing changes. Removing it and restarting disables Murrue.
+
+| Enforced | Effect |
+| --- | --- |
+| Read, search, questions, skills, `todowrite` | allow (`.env` files: ask) |
+| Delegation to the eight specialists | allow; you can narrow it to `ask` or `deny` |
+| Delegation to any other agent, or to a specialist ID whose definition is not Freedom's | always deny |
+| `edit` (also `write`, `patch`) and `shell` | always deny; no profile or override lifts it |
+| Web, MCP, Code Mode, external directories, other tools | deny unless you allow them for Murrue explicitly |
+
+Murrue ignores the policy's `default` profile. A specialist it delegates to
+keeps its own permissions: Kira can still edit, and Kira's shell commands still
+need approval. How well Murrue decides and delegates is prompt guidance and
+depends on the model; it is not enforced.
+
+OpenCode v2.5.1 offers `todowrite` only when its own `experimental.todo` setting
+is `true`; Freedom does not change that setting.
+
+No model is fixed. Justice is optional: when its guidance lists a Request ID,
+Murrue is told to put the `[justice:<Request ID>]` marker in the description.
+The marker never affects authorization.
 
 ## Permission Architecture v3
 

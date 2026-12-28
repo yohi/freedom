@@ -1,7 +1,7 @@
-import { AGENT_SPECS, type AgentSpec } from "../agents/catalog.js";
+import { AGENT_SPECS, OPT_IN_SPECS, type AnyAgentSpec } from "../agents/catalog.js";
 import { nativeFetchRules } from "../guard/fetch-url.js";
 import { BUILTIN_PROFILES, COMPAT_PROFILES } from "./builtin.js";
-import type { Rule } from "./match.js";
+import { effectFor, type Rule } from "./match.js";
 import type { McpRuleInput, PolicyDocument, ProfileBody } from "./schema.js";
 import type { AgentPolicy, McpBinding, ResolvedPolicy } from "./types.js";
 
@@ -13,6 +13,17 @@ export const normalizeToolPattern = (tool: string): string => tool.replace(/[^a-
 /** Fixed HOLD (spec 9): never released by configuration. */
 export const HOLD_ACTIONS: readonly string[] = Object.freeze(["freedom_prepare_session"]);
 export const holdRules = (): readonly Rule[] => HOLD_ACTIONS.map((action) => ({ action, resource: "*", effect: "deny" as const }));
+
+/**
+ * Fixed ceiling of an orchestrator, appended like the HOLD so no profile, `extends` or override can lift it: it never edits
+ * or runs commands itself, and delegates only to the specialists. The Owner's narrower effect per specialist is kept.
+ */
+const orchestratorCeiling = (rules: readonly Rule[]): readonly Rule[] => [
+  { action: "edit", resource: "*", effect: "deny" },
+  { action: "shell", resource: "*", effect: "deny" },
+  { action: "subagent", resource: "*", effect: "deny" },
+  ...AGENT_SPECS.map((s) => ({ action: "subagent", resource: s.id, effect: effectFor(rules, "subagent", s.id) })),
+];
 
 export const MAX_RESOLVED_RULES = 512;
 export const COMPAT_WARNING = "policy: a v0.6 compatibility profile is combined with other profiles; later rules may cancel earlier ones";
@@ -34,11 +45,17 @@ function linearize(name: string, doc: PolicyDocument, seen: Set<string>, out: st
   out.push(name);
 }
 
-const defaultProfileFor = (spec: AgentSpec): string => (spec.role === "implementer" ? "freedom:v06-implementer" : "freedom:v06-read-only");
+const DEFAULT_PROFILES: Readonly<Record<AnyAgentSpec["role"], string>> = {
+  implementer: "freedom:v06-implementer",
+  "read-only": "freedom:v06-read-only",
+  orchestrator: "freedom:orchestrator",
+};
 
-function resolveAgent(spec: AgentSpec, doc: PolicyDocument, warnings: Set<string>): AgentPolicy | string {
+function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<string>): AgentPolicy | string {
   const override = doc.agents.get(spec.id);
-  const root = override?.profile ?? doc.default ?? defaultProfileFor(spec);
+  // The Owner writes `default` for the specialists; it must not hand an orchestrator their permissions.
+  const inherited = spec.role === "orchestrator" ? undefined : doc.default;
+  const root = override?.profile ?? inherited ?? DEFAULT_PROFILES[spec.role];
   const chain: string[] = [];
   linearize(root, doc, new Set(), chain);
   if (chain.length > 1 && chain.some((n) => COMPAT_PROFILES.has(n))) warnings.add(COMPAT_WARNING);
@@ -64,7 +81,9 @@ function resolveAgent(spec: AgentSpec, doc: PolicyDocument, warnings: Set<string
     else apply(doc.profiles.get(name)!);
   }
   if (override !== undefined) apply(override);
-  rules.push(...nativeFetchRules(prefixes), ...holdRules());
+  rules.push(...nativeFetchRules(prefixes));
+  if (spec.role === "orchestrator") rules.push(...orchestratorCeiling(rules));
+  rules.push(...holdRules());
   if (rules.length > MAX_RESOLVED_RULES) return "an agent resolves to more than 512 rules";
 
   return Object.freeze({
@@ -96,7 +115,7 @@ export function resolveDocument(doc: PolicyDocument): ResolvedPolicy | string {
   if (hasNamespaceCollision(doc)) return "two mcp servers normalise to the same namespace";
   const agents: Record<string, AgentPolicy> = {};
   const warnings = new Set<string>();
-  for (const spec of AGENT_SPECS) {
+  for (const spec of [...AGENT_SPECS, ...OPT_IN_SPECS.filter((s) => doc.agents.has(s.id))]) {
     const r = resolveAgent(spec, doc, warnings);
     if (typeof r === "string") return r;
     agents[spec.id] = r;
