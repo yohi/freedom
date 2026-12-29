@@ -13,6 +13,19 @@
   Search, MCP and Owner `ask` stay on hold; see the README for limits and
   initial use conditions.
 
+## [0.8.0](https://github.com/yohi/freedom/compare/v0.7.0...v0.8.0) (2026-12-29)
+
+
+### Features
+
+* add opt-in native primary orchestrator Murrue ([86466e8](https://github.com/yohi/freedom/commit/86466e8e6abf6df05e5116a49c81ce5179f33d3c))
+* opt-inのNative Primary Orchestrator Murrueを追加 ([67634a3](https://github.com/yohi/freedom/commit/67634a349635d74d5485ffe59b1885b79197c6fe)), closes [#2](https://github.com/yohi/freedom/issues/2)
+
+
+### Bug Fixes
+
+* WindowsでMurrueの委譲先deny/askがallowに変わる問題を修正 ([c0f73f3](https://github.com/yohi/freedom/commit/c0f73f3ac8363c98f527e51c727a0b8a02f30c26))
+
 ## [0.7.0](https://github.com/yohi/freedom/compare/v0.6.0...v0.7.0) (2026-12-17)
 
 
