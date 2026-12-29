@@ -12,6 +12,7 @@ import { effectFor, type Effect } from "../../src/policy/match.js";
 import { parsePolicyV3 } from "../../src/policy/schema.js";
 import type { ResolvedPolicy } from "../../src/policy/types.js";
 import type { AgentState } from "../../src/prepare/machine.js";
+import { hostWildcardMatch } from "./support/host-wildcard.js";
 
 const ID = "freedom/murrue";
 const EIGHT = [
@@ -147,6 +148,70 @@ const evaluated = async (d: GuardDeps, action: string, resources: string[], o: P
   await onEvaluate(e, d);
   return e.effect;
 };
+
+/** Runs `fn` as if on `platform`. Synthetic: it changes only what `process.platform` reads as, not the actual host. */
+const onPlatform = async <T>(platform: NodeJS.Platform, fn: () => T | Promise<T>): Promise<T> => {
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...original, value: platform });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, "platform", original);
+  }
+};
+/** Host v2.5.1 `matchLast` for the non-path action `subagent`: action and resource both ignore case on win32 only. */
+const hostEffect = (p: ResolvedPolicy, target: string, win: boolean): Effect =>
+  p.agents[ID]!.rules.filter((r) => hostWildcardMatch("subagent", r.action, win) && hostWildcardMatch(target, r.resource, win)).at(-1)?.effect ?? "ask";
+
+describe("murrue: the owner's narrowing follows the host's case rule (F-024-01, synthetic platform)", () => {
+  // [name, owner rules, effect for Kira on win32, effect for Kira on linux]
+  const cases: [string, ReturnType<typeof rule>[], Effect, Effect][] = [
+    ["resource case, deny", [rule("subagent", "deny", "freedom/KIRA")], "deny", "allow"],
+    ["resource case, ask", [rule("subagent", "ask", "Freedom/Kira")], "ask", "allow"],
+    ["resource case, wildcard", [rule("subagent", "deny", "FREEDOM/K*")], "deny", "allow"],
+    ["action case, deny", [rule("Subagent", "deny", "freedom/kira")], "deny", "allow"],
+    ["action case, ask", [rule("SUB*", "ask", "freedom/kira")], "ask", "allow"],
+    ["action and resource case", [rule("SUBAGENT", "deny", "FREEDOM/KIRA")], "deny", "allow"],
+    ["control: exact deny", [rule("subagent", "deny", "freedom/kira")], "deny", "deny"],
+    ["control: exact ask", [rule("subagent", "ask", "freedom/kira")], "ask", "ask"],
+    ["control: exact allow", [rule("subagent", "allow", "freedom/kira")], "allow", "allow"],
+    ["last match wins: deny, then allow in another case", [rule("subagent", "deny", "freedom/kira"), rule("subagent", "allow", "freedom/KIRA")], "allow", "deny"],
+    ["last match wins: allow, then deny in another case", [rule("subagent", "allow", "freedom/kira"), rule("subagent", "deny", "freedom/KIRA")], "deny", "allow"],
+  ];
+  for (const platform of ["win32", "linux", "darwin"] as const) {
+    it.each(cases)(`${platform}: %s`, async (_name, rules, onWindows, elsewhere) => {
+      const win = platform === "win32";
+      const expected = win ? onWindows : elsewhere;
+      await onPlatform(platform, async () => {
+        for (const p of [optIn({ rules }), optIn({ profile: "n" }, { profiles: { n: { extends: ["freedom:orchestrator"], rules } } })]) {
+          expect(hostEffect(p, "freedom/kira", win)).toBe(expected);
+          expect(hostEffect(p, "freedom/andrew", win)).toBe("allow");
+          expect(await evaluated(deps(p), "subagent", ["freedom/kira"])).toBe(expected);
+          const run = onExecuteBefore(tool("subagent", { agent: "freedom/kira" }), deps(p));
+          if (expected === "deny") await expect(run).rejects.toThrow(/may not use tool/);
+          else await run;
+        }
+      });
+    });
+  }
+  it("win32 keeps the ceiling, the exact eight IDs, VERIFIED and a stricter host effect", async () => {
+    await onPlatform("win32", async () => {
+      const all = ["*", "EDIT", "SHELL", "SUBAGENT", "FREEDOM_PREPARE_SESSION"].map((a) => rule(a, "allow"));
+      const p = optIn({ rules: all });
+      for (const a of ["edit", "shell", "freedom_prepare_session"]) expect(effectOf(p, a), a).toBe("deny");
+      for (const agent of [...OUTSIDE, "FREEDOM/KIRA", "freedom\\kira"]) {
+        expect(await evaluated(deps(p), "subagent", [agent]), agent).toBe("deny");
+        await expect(onExecuteBefore(tool("subagent", { agent }), deps(p)), agent).rejects.toThrow(/may not use tool/);
+      }
+      expect(await evaluated(deps(p, { "freedom/kira": "MISSING" }), "subagent", ["freedom/kira"])).toBe("deny");
+      for (const effect of ["ask", "deny"] as const) expect(await evaluated(deps(p), "subagent", ["freedom/kira"], { effect })).toBe(effect);
+    });
+  });
+  it("the eight agents resolve the same on every platform", async () => {
+    const doc = { agents: { "freedom/kira": { rules: [rule("Subagent", "deny", "freedom/KIRA"), rule("SHELL", "deny")] } } };
+    expect(await onPlatform("win32", () => v3(doc))).toEqual(await onPlatform("linux", () => v3(doc)));
+  });
+});
 
 describe("murrue: guard", () => {
   const d = deps(optIn());

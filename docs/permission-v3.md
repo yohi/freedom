@@ -83,7 +83,9 @@ Per agent, the final rule list is, in order (the last matching rule wins):
 3. the agent override `rules` and `mcp`;
 4. the strict URL prefix rules (`webfetch.prefixes`);
 5. for `freedom/murrue` only, a fixed ceiling: `edit` and `shell` deny, and
-   `subagent` deny for everything but the eight specialists;
+   `subagent` deny for everything but the eight specialists. Your `ask` or `deny`
+   for a specialist is kept, matched as the host does: letter case counts,
+   except on Windows;
 6. the fixed HOLD deny for `freedom_prepare_session`.
 
 The agent's profile is `agents.<id>.profile`, else `default`, else the v0.6.0
