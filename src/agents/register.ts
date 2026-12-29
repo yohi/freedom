@@ -1,7 +1,7 @@
 import { DEFAULT_RESOLVED_POLICY } from "../policy/legacy.js";
 import type { AgentEditor, NativePort, NativeRegistration } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
-import { AGENT_SPECS, type AgentSpec } from "./catalog.js";
+import { AGENT_SPECS, OPT_IN_SPECS, type AnyAgentSpec } from "./catalog.js";
 import type { AgentID, ResolvedPolicy } from "../policy/types.js";
 import type { Rule } from "../policy/match.js";
 import { checkIntegrity, hasFreedomTrace } from "./integrity.js";
@@ -30,7 +30,7 @@ export interface DisposeResult {
 }
 
 interface Entry {
-  readonly spec: AgentSpec;
+  readonly spec: AnyAgentSpec;
   registration: Registration | undefined;
   /**
    * The one dispose of this registration (collision handling or `dispose()`, whichever came first), settled to
@@ -92,7 +92,7 @@ export class AgentRegistry {
     private readonly onStreamLost?: () => void,
     private readonly policy: ResolvedPolicy = DEFAULT_RESOLVED_POLICY,
   ) {
-    for (const spec of AGENT_SPECS) {
+    for (const spec of [...AGENT_SPECS, ...OPT_IN_SPECS.filter((s) => Object.hasOwn(policy.agents, s.id))]) {
       this.entries.set(spec.id, {
         spec,
         registration: undefined,
@@ -280,7 +280,7 @@ export class AgentRegistry {
   }
 
   /** The projected rules the host must hold for this agent. Unreadable policy yields a list that never matches (fail-closed). */
-  private expectedRules(spec: AgentSpec): readonly Rule[] {
+  private expectedRules(spec: AnyAgentSpec): readonly Rule[] {
     try {
       return projectAgentRules(this.policy, spec.id);
     } catch {
@@ -315,7 +315,7 @@ function attempt(dispose: () => Promise<void>): Promise<boolean> {
 }
 
 /** One spec per transform. Never overwrites an id that already exists in the editor. No model is set. */
-function applySpec(editor: AgentEditor, spec: AgentSpec, policy: ResolvedPolicy): void {
+function applySpec(editor: AgentEditor, spec: AnyAgentSpec, policy: ResolvedPolicy): void {
   try {
     if (editor.get(spec.id) !== undefined) return;
     editor.update(spec.id, (agent) => {

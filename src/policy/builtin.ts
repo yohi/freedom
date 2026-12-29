@@ -12,6 +12,7 @@ export const BUILTIN_PROFILES: ReadonlyMap<string, readonly Rule[]> = new Map([
   ["freedom:v06-base", freezeAll(common.slice(1))],
   ["freedom:v06-implementer", freezeAll(rulesFor("implementer"))],
   ["freedom:v06-read-only", freezeAll(rulesFor("read-only"))],
+  ["freedom:orchestrator", freezeAll(rulesFor("orchestrator").slice(1))],
   ["freedom:none", freezeAll([])],
 ]);
 

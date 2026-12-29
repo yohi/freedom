@@ -1,6 +1,6 @@
-import type { AgentSpec } from "../agents/catalog.js";
+import { AGENT_SPECS, type AnyAgentSpec } from "../agents/catalog.js";
 import { HOLD_ACTIONS } from "../policy/resolve.js";
-import { mostPermissive, rankOf, reachableEffects, wildcardMatch, isEffect, type Effect } from "../policy/match.js";
+import { effectFor, mostPermissive, rankOf, reachableEffects, wildcardMatch, isEffect, type Effect } from "../policy/match.js";
 import type { AgentID, AgentPolicy } from "../policy/types.js";
 import { fetchURLAllowed } from "./fetch-url.js";
 import { WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED, WEBFETCH_DIRECT_SOURCE_CONFIRMED } from "./gates.js";
@@ -10,7 +10,7 @@ import { WEBFETCH_CODEMODE_TOOL_SOURCE_CONFIRMED, WEBFETCH_DIRECT_SOURCE_CONFIRM
  * v0.6.0 capability engine; the cutover to it is a single step (F-003).
  */
 export type DecisionSubject =
-  | { kind: "MANAGED"; spec: AgentSpec; registryVerified?: boolean }
+  | { kind: "MANAGED"; spec: AnyAgentSpec; registryVerified?: boolean }
   | { kind: "UNIDENTIFIED" }
   | { kind: "NON_FREEDOM" }
   | { kind: "COLLIDED_DISPOSED" };
@@ -28,6 +28,7 @@ export type Reason =
   | "RESOURCE_NOT_ALLOWED"
   | "ASK_NOT_SUPPORTED"
   | "AGENT_UNVERIFIED"
+  | "DELEGATE_NOT_ALLOWED"
   | "UNIDENTIFIED"
   | "UNKNOWN_EFFECT"
   | "NATIVE_UNCHANGED"
@@ -156,6 +157,29 @@ export function webfetchViewFrom(event: { sessionID: unknown; source?: unknown; 
   return { ...(sourceId !== undefined ? { sourceId } : {}), hasMethod, ...(sessionID !== undefined ? { sessionID } : {}), ...(agent !== undefined ? { agent } : {}) };
 }
 
+// ---- delegation (orchestrator only) ------------------------------------------------------------------------------
+
+const DELEGATES: ReadonlySet<string> = new Set(AGENT_SPECS.map((s) => s.id));
+
+/** Whether this call is an orchestrator's delegation, whose target Freedom checks itself: host-wide rules may allow any agent. */
+export const isDelegation = (subject: DecisionSubject, key: unknown): boolean =>
+  subject.kind === "MANAGED" && subject.spec.role === "orchestrator" && key === "subagent";
+
+/** The target of a `subagent` tool input: its `agent` field as own data. Description and markers are never consulted. */
+export const delegationTargets = (input: unknown): readonly unknown[] => [ownDataValue(input, "agent")];
+
+/** The strictest effect over all targets. Anything but specialists whose definition is verified as Freedom's is denied. */
+function decideDelegation(agent: AgentPolicy, targets: unknown, verified: boolean | undefined): { effect: Effect; reason: Reason } {
+  if (!Array.isArray(targets) || targets.length === 0) return { effect: "deny", reason: "DELEGATE_NOT_ALLOWED" };
+  let effect: Effect = "allow";
+  for (const target of targets as unknown[]) {
+    if (typeof target !== "string" || !DELEGATES.has(target)) return { effect: "deny", reason: "DELEGATE_NOT_ALLOWED" };
+    effect = maxRank(effect, effectFor(agent.rules, "subagent", target));
+  }
+  if (effect === "deny") return { effect, reason: "DELEGATE_NOT_ALLOWED" };
+  return verified === true ? { effect, reason: "PROFILE_CEILING" } : { effect: "deny", reason: "AGENT_UNVERIFIED" };
+}
+
 // ---- evaluate ---------------------------------------------------------------------------------------------------
 
 export interface EvaluateInput {
@@ -163,6 +187,8 @@ export interface EvaluateInput {
   readonly received: unknown;
   readonly resources?: unknown;
   readonly webfetch?: WebfetchSourceView;
+  /** For a delegation: every target is VERIFIED in the registry. */
+  readonly delegatesVerified?: boolean;
 }
 
 const maxRank = (a: Effect, b: Effect): Effect => (rankOf(b) > rankOf(a) ? b : a);
@@ -190,6 +216,12 @@ export function decideEvaluate(subject: DecisionSubject, input: EvaluateInput, a
   if (known === null) return settle("deny", "UNKNOWN_EFFECT", null);
   if (typeof action !== "string" || agent === undefined) return settle("deny", "PROFILE_DENY", null);
   if (isHold(action)) return settle("deny", "HOLD", "HOLD");
+
+  if (isDelegation(subject, action)) {
+    const d = decideDelegation(agent, input.resources, input.delegatesVerified);
+    const effect = maxRank(known, d.effect);
+    return settle(effect, effect === known ? "NATIVE_UNCHANGED" : d.reason, "NATIVE_ASSERTING");
+  }
 
   let keyClass: KeyClass = keyClassFor(action, agent);
   let strictEffect: Effect | undefined;
@@ -257,6 +289,7 @@ function inputURL(input: unknown): string | undefined {
 export interface ToolCallView {
   readonly codemode: unknown;
   readonly input?: unknown;
+  readonly delegatesVerified?: boolean;
 }
 
 /** Pure decision for `tool.execute.before`. allow/ask are never a final permission here, only REQUIRE_NATIVE. */
@@ -282,6 +315,11 @@ export function decideTool(
 
   const key = permissionKey(tool, info);
   if (isHold(key)) return block("HOLD", "HOLD");
+
+  if (isDelegation(subject, key)) {
+    const d = decideDelegation(agent, delegationTargets(call.input), call.delegatesVerified);
+    if (d.effect === "deny") return block(d.reason, "NATIVE_ASSERTING");
+  }
 
   const mcp = resolveMcp(key, info.namespace, agent);
   if (mcp.kind === "BLOCK") return block(mcp.reason, "MCP");

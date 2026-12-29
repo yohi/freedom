@@ -1,4 +1,4 @@
-import { AGENT_SPECS } from "../agents/catalog.js";
+import { ALL_AGENT_SPECS } from "../agents/catalog.js";
 import { isFetchPrefix, MAX_FETCH_PREFIXES } from "../guard/fetch-url.js";
 import { BUILTIN_PROFILES } from "./builtin.js";
 import { isEffect, type Effect, type Rule } from "./match.js";
@@ -217,7 +217,7 @@ function parseDefault(map: ReadonlyMap<string, unknown>, profiles: ReadonlyMap<s
 
 function parseAgents(map: ReadonlyMap<string, unknown>, profiles: ReadonlyMap<string, ProfileDef>): Parsed<Map<string, AgentOverride>> {
   const exists = (name: string): boolean => profiles.has(name) || BUILTIN_PROFILES.has(name);
-  const known = new Set<string>(AGENT_SPECS.map((s) => s.id));
+  const known = new Set<string>(ALL_AGENT_SPECS.map((s) => s.id));
   const agents = new Map<string, AgentOverride>();
   if (map.has("agents")) {
     const list = plainEntries(map.get("agents"));
