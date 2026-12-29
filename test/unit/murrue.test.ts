@@ -18,7 +18,10 @@ const ID = "freedom/murrue";
 const EIGHT = [
   "freedom/kira", "freedom/andrew", "freedom/meyrin", "freedom/lacus", "freedom/cagalli", "freedom/athrun", "freedom/mu", "freedom/erica",
 ];
-const OUTSIDE = [ID, "build", "plan", "general", "explore", "freedom/nobody", "freedom/kira2", "Freedom/Kira", "*", ""];
+/** Denied by the rules on every platform. */
+const OUTSIDE_RULES = [ID, "build", "plan", "general", "explore", "freedom/nobody", "freedom/kira2", "*", ""];
+/** Denied by the guard. On Windows the rules, like the host, read `Freedom/Kira` as Kira; only the exact ID check refuses it. */
+const OUTSIDE = [...OUTSIDE_RULES, "Freedom/Kira"];
 const rule = (action: string, effect: Effect, resource = "*") => ({ action, resource, effect });
 const v3 = (extra: Record<string, unknown>): ResolvedPolicy => {
   const r = parsePolicyV3({ version: 3, ...extra });
@@ -108,7 +111,7 @@ describe("murrue: resolved permissions", () => {
       expect(effectOf(p, a), a).toBe("deny");
     }
     for (const id of EIGHT) expect(effectOf(p, "subagent", id), id).toBe("allow");
-    for (const id of OUTSIDE) expect(effectOf(p, "subagent", id), id).toBe("deny");
+    for (const id of OUTSIDE_RULES) expect(effectOf(p, "subagent", id), id).toBe("deny");
   });
   it("ignores the policy default profile", () => {
     const wide = { profiles: { wide: { rules: [rule("*", "allow")] } }, default: "wide" };
@@ -124,7 +127,7 @@ describe("murrue: resolved permissions", () => {
   ];
   it.each(widened)("the ceiling survives: %s", (_name, p) => {
     for (const a of ["edit", "shell", "freedom_prepare_session"]) expect(effectOf(p, a), a).toBe("deny");
-    for (const id of OUTSIDE) expect(effectOf(p, "subagent", id), id).toBe("deny");
+    for (const id of OUTSIDE_RULES) expect(effectOf(p, "subagent", id), id).toBe("deny");
   });
   it("the owner can still narrow delegation", () => {
     const p = optIn({ rules: [rule("subagent", "deny", "freedom/erica"), rule("subagent", "ask", "freedom/kira")] });
@@ -205,6 +208,16 @@ describe("murrue: the owner's narrowing follows the host's case rule (F-024-01, 
       }
       expect(await evaluated(deps(p, { "freedom/kira": "MISSING" }), "subagent", ["freedom/kira"])).toBe("deny");
       for (const effect of ["ask", "deny"] as const) expect(await evaluated(deps(p), "subagent", ["freedom/kira"], { effect })).toBe(effect);
+    });
+  });
+  it.each([["win32", "allow"], ["linux", "deny"], ["darwin", "deny"]] as const)("%s: the rules give Freedom/Kira %s, the guard always denies it", async (platform, byRule) => {
+    await onPlatform(platform, async () => {
+      for (const p of [optIn(), optIn({ rules: [rule("*", "allow"), rule("subagent", "allow")] })]) {
+        expect(effectOf(p, "subagent", "Freedom/Kira")).toBe(byRule);
+        expect(hostEffect(p, "Freedom/Kira", platform === "win32")).toBe(byRule);
+        expect(await evaluated(deps(p), "subagent", ["Freedom/Kira"])).toBe("deny");
+        await expect(onExecuteBefore(tool("subagent", { agent: "Freedom/Kira" }), deps(p))).rejects.toThrow(/may not use tool/);
+      }
     });
   });
   it("the eight agents resolve the same on every platform", async () => {
