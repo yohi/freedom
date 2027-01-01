@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import type { AgentView } from "./agents/integrity.js";
 import type { Rule } from "./guard/matrix.js";
+import type { PluginRef } from "./policy/types.js";
 import type { Idleness, SessionRead, SessionView } from "./prepare/machine.js";
 
 /**
@@ -53,6 +54,15 @@ export interface ExecuteBeforeEvent {
   /** `Tool.Info` of the tool being called (public type). Read only through `readToolInfo`: it may be absent or unreadable. */
   readonly info?: unknown;
 }
+
+/**
+ * The `tool.hook("execute.after")` event. Fires once a call that ran is settled, and not after an interruption or a host
+ * crash. The host reads `result` back, so replacing it changes what the model is told.
+ */
+export type ExecuteAfterEvent = Omit<ExecuteBeforeEvent, "input"> & { readonly input: unknown } & (
+  | { readonly status: "completed"; result: { readonly output?: unknown; readonly content?: unknown; readonly metadata?: unknown } }
+  | { readonly status: "error"; error: unknown }
+);
 
 /** `agent: undefined` means the read succeeded and the agent is absent. */
 export type AgentRead = { ok: true; agent: AgentView | undefined } | { ok: false; reason: string };
@@ -253,6 +263,151 @@ export function createNativePort(ctx: FreedomContext): NativePort {
       if (info === undefined) throw new Error(`session not found: ${sessionID}`);
       if (!isStr(info.projectID) || info.projectID === "") throw new Error("session has no projectID");
       return info.projectID;
+    },
+  };
+}
+
+// ---- Worktree guard (orchestrator opt-in) --------------------------------------------------------------------------
+
+export type WorktreeContext = Pick<Plugin.Context, "agent" | "app" | "event" | "location" | "plugin" | "session" | "storage" | "tool" | "worktree">;
+type Json = Parameters<Plugin.Context["storage"]["set"]>[1];
+
+/** Where a session is, and the permission rules it carries itself (the host applies them after the agent's). */
+export interface SessionPlace {
+  readonly id: string;
+  readonly projectID: string;
+  directory: string;
+  readonly workspaceID?: string;
+  readonly permissions: readonly Rule[];
+}
+
+/** Host reads of the Worktree guard. Every method rejects on a failure or an unexpected shape. */
+export interface WorktreePort {
+  readonly host: { readonly version: string; readonly directory: string; readonly workspaceID?: string; readonly projectID: string; readonly canonical: string };
+  plugins(): Promise<readonly { source: PluginRef | { type: "builtin" | "sdk" }; active: boolean; updating: boolean }[]>;
+  worktrees(projectID: string): Promise<readonly { directory: string; strategy?: string }[]>;
+  /** undefined = the host says the session does not exist. */
+  session(id: string): Promise<SessionPlace | undefined>;
+  /** Direct children in this directory, archived ones included: the sessions the host moves along. */
+  children(parentID: string, directory: string): Promise<readonly string[]>;
+  waitIdle(id: string, signal: AbortSignal): Promise<void>;
+  projectUpdates(signal: AbortSignal): AsyncIterable<unknown>;
+  /** The agent's rules as the host holds them: Freedom's, then those the host appended. */
+  hostRules(agentID: string): Promise<readonly Rule[]>;
+  afterHook(cb: (event: ExecuteAfterEvent) => Promise<void>): Promise<NativeRegistration>;
+  readonly storage: {
+    set(key: string, value: Json): Promise<void>;
+    remove(key: string): Promise<void>;
+    scan(prefix: string): Promise<readonly { key: string; value: unknown }[]>;
+  };
+}
+
+const malformed = (what: string): Error => new Error(`${what} returned an unexpected shape`);
+const PAGE = 100;
+const MAX_PAGES = 20;
+
+function toPlugin(p: unknown): { source: PluginRef | { type: "builtin" | "sdk" }; active: boolean; updating: boolean } {
+  if (!isObj(p) || !isObj(p.source) || !isObj(p.state)) throw malformed("plugin.list");
+  const s = p.source;
+  const rest = { active: p.state.status === "active", updating: s.updating !== undefined };
+  if (s.type === "builtin" || s.type === "sdk") return { source: { type: s.type }, ...rest };
+  if (s.type === "local" && isStr(s.path)) return { source: { type: "local", path: s.path }, ...rest };
+  if (s.type === "package" && isStr(s.target) && optStr(s.version)) {
+    return { source: { type: "package", target: s.target, ...(s.version !== undefined ? { version: s.version } : {}) }, ...rest };
+  }
+  throw malformed("plugin.list");
+}
+
+export function createWorktreePort(ctx: WorktreeContext): WorktreePort {
+  const { location } = ctx;
+  return {
+    host: {
+      version: ctx.app.version,
+      directory: location.directory,
+      ...(location.workspaceID !== undefined ? { workspaceID: location.workspaceID } : {}),
+      projectID: location.project.id,
+      canonical: location.project.canonical,
+    },
+    async plugins() {
+      const out: unknown = await ctx.plugin.list();
+      if (!isObj(out) || !Array.isArray(out.data)) throw malformed("plugin.list");
+      return out.data.map(toPlugin);
+    },
+    async worktrees(projectID) {
+      const list: unknown = await ctx.worktree.list({ projectID });
+      if (!Array.isArray(list)) throw malformed("worktree.list");
+      return list.map((w: unknown) => {
+        if (!isObj(w) || !isStr(w.directory) || !optStr(w.strategy)) throw malformed("worktree.list");
+        return { directory: w.directory, ...(w.strategy !== undefined ? { strategy: w.strategy } : {}) };
+      });
+    },
+    async session(id) {
+      let info: unknown;
+      try {
+        info = await ctx.session.get({ sessionID: id });
+      } catch (e) {
+        if (isSessionNotFound(e)) return undefined;
+        throw e;
+      }
+      if (!isObj(info) || info.id !== id || !isStr(info.projectID) || !isObj(info.location)) throw malformed("session.get");
+      const { directory, workspaceID } = info.location;
+      const permissions = info.permissions === undefined ? [] : toRules(info.permissions);
+      if (!isStr(directory) || !optStr(workspaceID) || permissions === undefined) throw malformed("session.get");
+      return { id, projectID: info.projectID, directory, permissions, ...(workspaceID !== undefined ? { workspaceID } : {}) };
+    },
+    async children(parentID, directory) {
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const input = { parentID, directory, limit: PAGE, ...(cursor !== undefined ? { cursor } : {}) };
+        const out: unknown = await ctx.session.list(input as Parameters<typeof ctx.session.list>[0]);
+        if (!isObj(out) || !Array.isArray(out.data) || !isObj(out.cursor)) throw malformed("session.list");
+        const next = out.cursor.next ?? undefined; // null at the end
+        if (!optStr(next)) throw malformed("session.list");
+        for (const s of out.data as unknown[]) {
+          // The filters are checked again: a listing that ignored them must not pass for a complete one.
+          if (!isObj(s) || !isStr(s.id) || s.parentID !== parentID || !isObj(s.location) || s.location.directory !== directory) throw malformed("session.list");
+          ids.push(s.id);
+        }
+        cursor = next;
+        if (cursor === undefined || out.data.length === 0) return ids;
+      }
+      throw new Error("session.list did not end");
+    },
+    async waitIdle(id, signal) {
+      await ctx.session.wait({ sessionID: id } as Parameters<typeof ctx.session.wait>[0], { signal });
+    },
+    projectUpdates(signal) {
+      return ctx.event.subscribe({ types: ["project.updated"], signal });
+    },
+    async hostRules(agentID) {
+      const out: unknown = await ctx.agent.get({ agentID });
+      const view = isObj(out) ? toAgentView(agentID, out.data) : undefined;
+      if (view === undefined) throw malformed("agent.get");
+      return view.permissions;
+    },
+    async afterHook(cb) {
+      const registration = await ctx.tool.hook("execute.after", (event) => cb(event as unknown as ExecuteAfterEvent));
+      return { dispose: () => registration.dispose() };
+    },
+    storage: {
+      set: (key, value) => ctx.storage.set(key, value),
+      remove: (key) => ctx.storage.remove(key),
+      async scan(prefix) {
+        const entries: { key: string; value: unknown }[] = [];
+        let after: string | undefined;
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const out: unknown = await ctx.storage.scan({ prefix, limit: PAGE, ...(after !== undefined ? { after } : {}) });
+          if (!isObj(out) || !Array.isArray(out.entries) || !optStr(out.next)) throw malformed("storage.scan");
+          for (const e of out.entries as unknown[]) {
+            if (!isObj(e) || !isStr(e.key) || !e.key.startsWith(prefix)) throw malformed("storage.scan");
+            entries.push({ key: e.key, value: e.value });
+          }
+          after = out.next;
+          if (after === undefined) return entries;
+        }
+        throw new Error("storage.scan did not end");
+      },
     },
   };
 }

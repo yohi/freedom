@@ -34,8 +34,8 @@ const effectOf = (p: ResolvedPolicy, action: string, resource = "x") => effectFo
 describe("murrue: definition", () => {
   const murrue = OPT_IN_SPECS[0]!;
   it("is the only opt-in spec, a native primary orchestrator with a contract-conforming marker", () => {
-    expect(OPT_IN_SPECS.map((s) => [s.id, s.role, s.mode, s.revision])).toEqual([[ID, "orchestrator", "primary", 1]]);
-    expect(murrue.system.split("\n")[0]).toBe("[freedom-agent id=freedom/murrue rev=1]");
+    expect(OPT_IN_SPECS.map((s) => [s.id, s.role, s.mode, s.revision])).toEqual([[ID, "orchestrator", "primary", 2]]);
+    expect(murrue.system.split("\n")[0]).toBe("[freedom-agent id=freedom/murrue rev=2]");
     expect(markerFor(murrue)).toBe(murrue.system.split("\n")[0]);
   });
   it("leaves the eight always-registered agents as they were", () => {
@@ -50,6 +50,18 @@ describe("murrue: definition", () => {
     for (const id of EIGHT) expect(murrue.system).toContain(id);
     expect(murrue.system).toContain("[justice:<Request ID>] ");
     expect(murrue.system).not.toMatch(/\[justice:[a-z]/);
+  });
+  it("says how to prepare a working place without a shell", () => {
+    const lines = murrue.system.split("\n");
+    const has = (...words: string[]) => expect(lines.some((l) => words.every((w) => l.includes(w))), words.join(" + ")).toBe(true);
+    has("opencode_worktree_create", "opencode_session_move", "if these tools are available");
+    has("Git state", "Kira", "read-only", "unknown");
+    has("existing linked worktree", "reuse");
+    has("Before delegating implementation", "consent");
+    has("opencode_session_move", "only call of that response");
+    has("next response", "location", "HEAD", "design", "plan");
+    has("uncommitted", "untracked", "Human Owner", "stash, commit, copy, or merge");
+    has("refused", "report", "another agent");
   });
   it("a changed mode is a definition mismatch", () => {
     const rules = projectAgentRules(optIn(), murrue.id);

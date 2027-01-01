@@ -25,12 +25,20 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const bunExecutable = process.env.FREEDOM_BUN_BIN ?? "bun";
 const tarExecutable = "/usr/bin/tar";
 
-export interface V3Step { tool: string; args: Record<string, unknown> }
-export interface V3Case { id: string; agent: string; steps: V3Step[]; switchTo?: string; asChild?: boolean; children?: boolean; pending?: { marker: string }; waitMs?: number }
+export interface V3Call { tool: string; args: Record<string, unknown>; sleep?: number }
+/** `tools` = several calls in one model response. */
+export type V3Step = V3Call | { tools: V3Call[]; sleep?: number };
+/** Paths of one run root, for options that must mention them. `repo` is the realpath the host reports. */
+export interface RunPaths { root: string; repo: string; pkgDir: string; observerDir: string; denyDir: string }
+type FromPaths<T> = T | ((p: RunPaths) => T);
+export interface HostApi { repo: string; root: string; api(method: string, path: string, body?: unknown): Promise<unknown> }
+export interface V3Case { id: string; agent: string; steps: V3Step[]; switchTo?: string; asChild?: boolean; children?: boolean; pending?: { marker: string }; waitMs?: number;
+  /** Session permissions set before the prompt. */ permissions?: Rule[];
+  /** A background result does not end the scripted plan. */ keepPlan?: boolean }
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" };
 export interface V3Options {
   /** Freedom plugin options. `undefined` = no Freedom entry options (v0.6.0 defaults). `null` = Freedom not loaded. */
-  freedom?: Record<string, unknown> | null;
+  freedom?: FromPaths<Record<string, unknown>> | null;
   /** Config `agents` (non-Freedom fixture agents such as `gate-probe`, or a user-defined `freedom/*`). */
   agents?: Record<string, unknown>;
   /** Global `permissions`. */
@@ -41,7 +49,21 @@ export interface V3Options {
   mcpCodemode?: boolean;
   /** Host `experimental` config, such as the off-by-default `todo` tool. */
   experimental?: Record<string, unknown>;
-  cases: V3Case[];
+  cases: FromPaths<V3Case[]>;
+  /** The host's `worktree.directory`. */
+  worktreeDirectory?: string;
+  /** Extra plugin config entries, after the observer. */
+  plugins?: FromPaths<unknown[]>;
+  /** Record the host facts of the worktree gate in `obs.host`. */
+  observeHost?: boolean;
+  /** Runs before the host starts (fixture repo preparation). */
+  prepare?: (p: RunPaths) => void;
+  /** Runs against the started host before the first case. */
+  beforeCases?: (h: HostApi) => Promise<void>;
+  /** Runs after the last case, before the host stops. */
+  afterCases?: (h: HostApi) => Promise<void>;
+  /** Stop the host, start it again on the same data, and run these cases. */
+  restart?: { freedom?: FromPaths<Record<string, unknown>>; prepare?: (p: RunPaths) => void; beforeCases?: (h: HostApi) => Promise<void>; cases: FromPaths<V3Case[]> };
   /** Tools the explicit deny fixture rejects (F-4 (C) only). */
   deny?: string[];
   web?: boolean;
@@ -50,7 +72,16 @@ export interface JsonlRecord { at: number; kind: string; [k: string]: unknown }
 export interface V3Run {
   name: string;
   dir: string;
-  obs: { done: boolean; errors: unknown[]; cases: Array<Record<string, any>>; agents?: unknown };
+  obs: { done: boolean; errors: unknown[]; cases: Array<Record<string, any>>; agents?: unknown; host?: any };
+  /** Observations after `restart`. */
+  second?: V3Run["obs"];
+  /** Case id -> tool names the model was offered in that case's first request. */
+  modelTools: Record<string, string[]>;
+  /** `git worktree list` paths of the repo at the end (first = main checkout). */
+  worktrees: string[];
+  paths: RunPaths;
+  /** Selected files at the end: paths relative to the run root. */
+  files: string[];
   events: JsonlRecord[];
   denied: JsonlRecord[];
   mcpCalls: Array<Record<string, unknown>>;
@@ -66,6 +97,34 @@ export interface V3Run {
 
 const jsonl = (file: string): JsonlRecord[] =>
   fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as JsonlRecord) : [];
+
+/** Tool names offered in the first request of each case, from the mock's request log. */
+function offeredTools(dir: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!fs.existsSync(dir)) return out;
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".json")).sort()) {
+    const { body } = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as { body: { tools?: Array<{ function?: { name?: string } }>; messages?: unknown } };
+    const id = /CASE:([^:"]+):/.exec(JSON.stringify(body.messages ?? []))?.[1];
+    if (id === undefined || id in out || !body.tools) continue;
+    out[id] = body.tools.map((t) => String(t.function?.name));
+  }
+  return out;
+}
+
+/** Every path under the run root except host, package, data and `.git` internals. */
+function listFiles(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const rel = path.join(dir, e.name);
+      if (e.name === ".git" || ["host", "pkg", "xdg", "plugins", "mock-requests", "mock-requests.first"].includes(rel)) continue;
+      out.push(rel);
+      if (e.isDirectory()) walk(rel);
+    }
+  };
+  walk("");
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
 
 type CleanupFailure = { error: unknown };
 export function teardownOutcome(
@@ -143,6 +202,11 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
     fs.writeFileSync(passwordFile, password, { mode: 0o600 });
     const configFile = path.join(root, "xdg/config/opencode/opencode.jsonc");
 
+    const paths: RunPaths = { root, repo: fs.realpathSync(path.join(root, "repo")), pkgDir, observerDir, denyDir };
+    const at = <T>(v: FromPaths<T>): T => (typeof v === "function" ? (v as (p: RunPaths) => T)(paths) : v);
+    let phase = { out: outFile, gate: path.join(root, "gate-1"), cases: at(o.cases), freedom: o.freedom };
+    o.prepare?.(paths);
+
     const writeConfig = ({ mockPort }: { serverPort: number; mockPort: number; webPort?: number }) => {
       const servers: Record<string, unknown> = {};
       for (const [server, mode] of Object.entries(o.mcp ?? {})) {
@@ -163,10 +227,12 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
         permissions: o.permissions ?? [],
         ...(o.agents ? { agents: o.agents } : {}),
         ...(o.experimental ? { experimental: o.experimental } : {}),
+        ...(o.worktreeDirectory ? { worktree: { directory: o.worktreeDirectory } } : {}),
         ...(Object.keys(servers).length > 0 ? { mcp: { servers } } : {}),
         plugins: [
-          ...(o.freedom === null ? [] : [o.freedom === undefined ? { package: pkgDir } : { package: pkgDir, options: o.freedom }]),
-          { package: observerDir, options: { outFile, jsonlFile: eventsFile, repoDir: path.join(root, "repo"), cases: o.cases } },
+          ...(phase.freedom === null ? [] : [phase.freedom === undefined ? { package: pkgDir } : { package: pkgDir, options: at(phase.freedom) }]),
+          { package: observerDir, options: { outFile: phase.out, jsonlFile: eventsFile, repoDir: paths.repo, cases: phase.cases, gateFile: phase.gate, observeHost: o.observeHost ?? false } },
+          ...(o.plugins ? at(o.plugins) : []),
           ...(o.deny ? [{ package: denyDir, options: { jsonlFile: denyFile, deny: o.deny } }] : []),
         ],
       };
@@ -174,20 +240,46 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
       fs.copyFileSync(configFile, path.join(dir, "opencode.jsonc"));
     };
 
-    const started = await startHost({ root, host, python, ...(o.web ? { web: { python } } : {}), writeConfig, log });
+    const start = () => startHost({ root, host, python, ...(o.web ? { web: { python } } : {}), writeConfig, log });
+    let started = await start();
     const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
-    const first = await fetch(`http://127.0.0.1:${started.serverPort}/api/agent`, { headers: { authorization: auth } });
-    await first.text();
-    if (!first.ok) throw new Error(`${name}: GET /api/agent returned HTTP ${first.status}`);
-
-    let obs: V3Run["obs"] | undefined;
-    for (let i = 0; i < 2400 && !obs; i++) {
-      await sleep(250);
-      if (!fs.existsSync(outFile)) continue;
-      const current = JSON.parse(fs.readFileSync(outFile, "utf8")) as V3Run["obs"];
-      if (current.done) obs = current;
+    const h: HostApi = {
+      root, repo: paths.repo,
+      async api(method, route, body) {
+        const res = await fetch(`http://127.0.0.1:${started.serverPort}${route}`, {
+          method, headers: { authorization: auth, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        const text = await res.text();
+        if (!res.ok) throw new Error(`${name}: ${method} ${route} returned HTTP ${res.status}: ${text.slice(0, 300)}`);
+        return text === "" ? undefined : JSON.parse(text);
+      },
+    };
+    const drive = async (before?: (x: HostApi) => Promise<void>): Promise<V3Run["obs"]> => {
+      await h.api("GET", "/api/agent");
+      await before?.(h);
+      fs.writeFileSync(phase.gate, "");
+      for (let i = 0; i < 2400; i++) {
+        await sleep(250);
+        if (!fs.existsSync(phase.out)) continue;
+        const current = JSON.parse(fs.readFileSync(phase.out, "utf8")) as V3Run["obs"];
+        if (current.done) return current;
+      }
+      throw new Error(`${name}: the driver did not finish`);
+    };
+    const obs = await drive(o.beforeCases);
+    await o.afterCases?.(h);
+    const modelTools = offeredTools(path.join(root, "mock-requests"));
+    let second: V3Run["obs"] | undefined;
+    if (o.restart) {
+      runner("stop", root);
+      for (const f of ["server.log", "mock.log", "mock-requests"]) fs.renameSync(path.join(root, f), path.join(root, `${f}.first`));
+      o.restart.prepare?.(paths);
+      phase = { out: path.join(root, "v3-observations-2.json"), gate: path.join(root, "gate-2"), cases: at(o.restart.cases), freedom: o.restart.freedom ?? o.freedom };
+      started = await start();
+      second = await drive(o.restart.beforeCases);
+      Object.assign(modelTools, offeredTools(path.join(root, "mock-requests")));
     }
-    if (!obs) throw new Error(`${name}: the driver did not finish`);
     const agentsRes = await fetch(`http://127.0.0.1:${started.serverPort}/api/agent`, { headers: { authorization: auth } });
     const apiAgents = ((JSON.parse(await agentsRes.text()) as { data?: Array<Record<string, any>> }).data ?? []);
 
@@ -199,7 +291,9 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
     const serverLog = path.join(root, "server.log");
     const freedomLog = fs.existsSync(serverLog) ? fs.readFileSync(serverLog, "utf8").split("\n").filter((l) => l.includes("freedom")) : [];
     const completed: V3Run = {
-      name, dir, obs,
+      name, dir, obs, modelTools, paths, ...(second ? { second } : {}),
+      worktrees: runner("exec", root, "/usr/bin/git", "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)),
+      files: listFiles(root),
       events: jsonl(eventsFile), denied: jsonl(denyFile),
       mcpCalls: jsonl(path.join(root, "fixture-calls.jsonl")),
       repoFiles: fs.existsSync(path.join(root, "repo")) ? fs.readdirSync(path.join(root, "repo")).sort() : [], note: fs.existsSync(note) ? fs.readFileSync(note, "utf8") : undefined, web, freedomLog, apiAgents, stopped: false,
@@ -223,9 +317,11 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
     }
     for (const file of [
       "server.log",
+      "server.log.first",
       "mock.log",
       "web.log",
       "v3-observations.json",
+      "v3-observations-2.json",
       "v3-gates.jsonl",
       "v3-deny.jsonl",
       "fixture-calls.jsonl",

@@ -1,9 +1,9 @@
 import { AGENT_SPECS, OPT_IN_SPECS, type AnyAgentSpec } from "../agents/catalog.js";
 import { nativeFetchRules } from "../guard/fetch-url.js";
 import { BUILTIN_PROFILES, COMPAT_PROFILES } from "./builtin.js";
-import { effectFor, type Rule } from "./match.js";
+import { actionMatches, effectFor, type Rule } from "./match.js";
 import type { McpRuleInput, PolicyDocument, ProfileBody } from "./schema.js";
-import type { AgentPolicy, McpBinding, ResolvedPolicy } from "./types.js";
+import type { AgentPolicy, McpBinding, ResolvedPolicy, WorktreeGrant } from "./types.js";
 
 /** Namespace of an MCP server as the host derives it: every character outside [a-zA-Z0-9_-] becomes `_` (spec H-5). */
 export const normalizeNamespace = (server: string): string => server.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -13,6 +13,28 @@ export const normalizeToolPattern = (tool: string): string => tool.replace(/[^a-
 /** Fixed HOLD (spec 9): never released by configuration. */
 export const HOLD_ACTIONS: readonly string[] = Object.freeze(["freedom_prepare_session"]);
 export const holdRules = (): readonly Rule[] => HOLD_ACTIONS.map((action) => ({ action, resource: "*", effect: "deny" as const }));
+
+/** Host tools (OpenCode v2.5.1) an orchestrator may be given by the `worktree` opt-in, and only by it. */
+export const WORKTREE_TOOLS = ["opencode_worktree_list", "opencode_worktree_create", "opencode_session_move"] as const;
+
+/** Whether rules the Owner wrote leave a deny or an ask for any resource of this tool. Built-in denies are not a refusal. */
+function refused(owner: readonly Rule[], tool: string): boolean {
+  let strict = false;
+  for (const rule of owner) {
+    if (!actionMatches(rule, tool)) continue;
+    if (rule.effect !== "allow") strict = true;
+    else if (rule.resource === "*") strict = false;
+  }
+  return strict;
+}
+
+const worktreeCeiling = (owner: readonly Rule[], grant: WorktreeGrant | undefined): readonly Rule[] => [
+  ...[...WORKTREE_TOOLS, "opencode_worktree_remove"].map((action) => ({ action, resource: "*", effect: "deny" as const })),
+  ...(grant === undefined ? [] : [
+    { action: "execute", resource: "*", effect: "deny" as const },
+    ...WORKTREE_TOOLS.filter((t) => !refused(owner, t)).map((action) => ({ action, resource: "*", effect: "allow" as const })),
+  ]),
+];
 
 /**
  * Fixed ceiling of an orchestrator, appended like the HOLD so no profile, `extends` or override can lift it: it never edits
@@ -51,6 +73,12 @@ const DEFAULT_PROFILES: Readonly<Record<AnyAgentSpec["role"], string>> = {
   orchestrator: "freedom:orchestrator",
 };
 
+const freezeGrant = (g: WorktreeGrant): WorktreeGrant => Object.freeze({
+  projects: Object.freeze(g.projects.map((p) => Object.freeze({ ...p }))),
+  plugins: Object.freeze(g.plugins.map((p) => Object.freeze({ ...p }))),
+  recovered: Object.freeze([...g.recovered]),
+});
+
 function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<string>): AgentPolicy | string {
   const override = doc.agents.get(spec.id);
   // The Owner writes `default` for the specialists; it must not hand an orchestrator their permissions.
@@ -61,15 +89,18 @@ function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<str
   if (chain.length > 1 && chain.some((n) => COMPAT_PROFILES.has(n))) warnings.add(COMPAT_WARNING);
 
   const rules: Rule[] = [BASE_DENY];
+  const owner: Rule[] = [];
   const mcp: McpBinding[] = [];
   const prefixes: string[] = [];
   let codemodeFetch: "deny" | "rules" = "deny";
 
   const apply = (body: ProfileBody): void => {
     rules.push(...body.rules);
+    owner.push(...body.rules);
     for (const m of body.mcp) {
       const p = projectMcp(m);
       rules.push(p.rule);
+      owner.push(p.rule);
       mcp.push(p.binding);
     }
     for (const p of body.prefixes) if (!prefixes.includes(p)) prefixes.push(p);
@@ -82,7 +113,7 @@ function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<str
   }
   if (override !== undefined) apply(override);
   rules.push(...nativeFetchRules(prefixes));
-  if (spec.role === "orchestrator") rules.push(...orchestratorCeiling(rules));
+  if (spec.role === "orchestrator") rules.push(...orchestratorCeiling(rules), ...worktreeCeiling(owner, override?.worktree));
   rules.push(...holdRules());
   if (rules.length > MAX_RESOLVED_RULES) return "an agent resolves to more than 512 rules";
 
@@ -91,6 +122,7 @@ function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<str
     mcp: Object.freeze(mcp.map((b) => Object.freeze({ ...b }))),
     fetchPrefixes: Object.freeze([...prefixes]),
     codemodeFetch,
+    ...(override?.worktree !== undefined ? { worktree: freezeGrant(override.worktree) } : {}),
   });
 }
 

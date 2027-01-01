@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # Prepare the pinned Host while network access is available, then run every
 # integration test inside a Docker container whose network is disabled.
+# Arguments (optional) are integration test files; without them every file runs.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fetch_host="$repo_root/test/integration/harness/fetch-host.sh"
 runtime_image=freedom-runtime:bun-1.4.5
+test_files=()
+for file in "$@"; do
+  [[ "$file" =~ ^test/integration/[A-Za-z0-9._-]+\.test\.ts$ && -f "$repo_root/$file" ]] || {
+    printf 'Not an integration test file: %s\n' "$file" >&2
+    exit 2
+  }
+  test_files+=("$file")
+done
 run_base=/tmp
 run_root="$(mktemp -d "$run_base/freedom-runtime.XXXXXX")"
 chmod 0700 "$run_root"
@@ -94,6 +103,7 @@ docker run --rm \
 
   # Isolation is asserted above before the trust flag is provided to Runtime.
   # shellcheck disable=SC2016
+  if [[ $# -eq 0 ]]; then set -- run test:integration; else set -- x vitest run "$@"; fi
   exec env -i \
     PATH=/usr/local/bin:/usr/bin:/bin \
     HOME=/freedom-runtime/home \
@@ -103,5 +113,5 @@ docker run --rm \
     FREEDOM_BUN_BIN=/usr/local/bin/bun \
     FREEDOM_NETWORK_ISOLATED=1 \
     FREEDOM_INTEGRATION=1 \
-    /usr/local/bin/bun run test:integration
-'
+    /usr/local/bin/bun "$@"
+' freedom-integration "${test_files[@]}"

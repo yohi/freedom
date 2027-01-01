@@ -135,6 +135,13 @@ keeps its own permissions: Kira can still edit, and Kira's shell commands still
 need approval. How well Murrue decides and delegates is prompt guidance and
 depends on the model; it is not enforced.
 
+With a separate opt-in, Murrue can also create a Git worktree and move its own
+session there with OpenCode's own tools, still without `shell` or `edit`. It is
+off by default and limited to OpenCode v2.5.1 on Linux and the projects you
+list; read
+[its conditions and limits](docs/permission-v3.md#murrues-worktree-tools-opt-in)
+first.
+
 OpenCode v2.5.1 offers `todowrite` only when its own `experimental.todo` setting
 is `true`; Freedom does not change that setting.
 

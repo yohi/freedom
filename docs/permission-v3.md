@@ -85,7 +85,8 @@ Per agent, the final rule list is, in order (the last matching rule wins):
 5. for `freedom/murrue` only, a fixed ceiling: `edit` and `shell` deny, and
    `subagent` deny for everything but the eight specialists. Your `ask` or `deny`
    for a specialist is kept, matched as the host does: letter case counts,
-   except on Windows;
+   except on Windows. The worktree tools are denied too, unless
+   [opted in](#murrues-worktree-tools-opt-in);
 6. the fixed HOLD deny for `freedom_prepare_session`.
 
 The agent's profile is `agents.<id>.profile`, else `default`, else the v0.6.0
@@ -262,6 +263,146 @@ Code Mode runs that were interrupted and resumed do not pass the hook again and
 keep their first result; running jobs and saved approvals are not changed. To
 revoke access: deny the action, restart, and cancel resumable runs and jobs.
 
+## Murrue's worktree tools (opt-in)
+
+With the optional key `worktree` on `freedom/murrue`, Murrue can list worktrees,
+create one and move its own session there with OpenCode's own tools
+(`opencode_worktree_list`, `opencode_worktree_create`, `opencode_session_move`).
+It is off by default, and only OpenCode v2.5.1 on Linux is accepted; on any
+other version or platform all three tools are refused as `HOST_UNSUPPORTED`. It
+adds no tool, and does not lift the `edit` and `shell` denies. Design:
+`docs/superpowers/specs/2027-01-01-murrue-native-worktree-design.md`.
+
+```jsonc
+{
+  "version": 3,
+  "agents": {
+    "freedom/murrue": {
+      "worktree": {
+        "projects": [
+          { "root": "/srv/example/project", "directory": ".native-worktrees" }
+        ],
+        "plugins": [
+          { "type": "package", "target": "@yohi/freedom@0.8.0", "version": "0.8.0" }
+        ]
+      }
+    }
+  }
+}
+```
+
+- `projects`: the real path of each canonical checkout, and the same directory as
+  the host's `worktree.directory` (relative to `root`, or absolute). If it is
+  inside the project, Git must ignore it.
+- `plugins`: **every** plugin of the host that is not built in, including Freedom,
+  exactly as the host reports it (`package` with `target` and `version`, or
+  `local` with an absolute `path`). By listing a plugin you state that it does not
+  change worktree strategies or these tools. Update the list with every plugin
+  update; any difference refuses all three tools.
+- `recovered`: see [Recovery](#recovery-after-an-unverified-creation).
+
+The host also needs a deny for Code Mode, after its global rules. Otherwise a
+global `"*": "ask"` keeps Code Mode on, the tools are not offered directly, and
+the guard refuses them:
+
+```jsonc
+// OpenCode configuration
+"agents": {
+  "freedom/murrue": {
+    "permissions": [{ "action": "execute", "resource": "*", "effect": "deny" }]
+  }
+}
+```
+
+Use this entry for `permissions` only; any other key changes the definition and
+Freedom then refuses the agent.
+
+The opt-in never overrides a refusal: an `ask` or `deny` for one of the tools in
+your Freedom rules, or a `deny` added by the host or the session, refuses it.
+The fixed ceiling keeps `opencode_worktree_remove` denied, and `execute` too
+while `worktree` is set.
+
+### What is checked on each call
+
+- All: Linux, host version, verified agent definition, direct call, tool
+  namespace, own session at the current location, allowed project, plugin list.
+- Create: called from the canonical checkout, a plain lower-case name, a new
+  directory in the configured place, only the `git` strategy, no project start
+  command, Git settings and hooks that run nothing, no working child session.
+- Move: own session only, a worktree directly in the configured place that both
+  Git and the host list, no unverified creation, no working child session.
+
+Projects with Git hooks that run on checkout, `core.hooksPath` (husky), smudge
+filters (Git LFS), `includeIf` or partial clones cannot create worktrees here.
+
+The `PATH` of the OpenCode process must reach `git` without a relative or empty
+entry, or one inside a listed project or its worktree directory (for example
+`./node_modules/.bin`), before it: an agent that may edit there could replace
+`git`. Otherwise creating is refused as `GIT_UNSAFE` and moving as
+`TARGET_INVALID`; put such entries after the system directories.
+
+Uncommitted and untracked files are not carried over.
+
+### Refusals
+
+The tool error ends with a fixed reason.
+
+| Reason | Meaning |
+| --- | --- |
+| `HOST_UNSUPPORTED`, `TOOL_UNVERIFIED`, `CONTEXT_MISMATCH`, `PROJECT_NOT_ALLOWED`, `PLUGINS_UNVERIFIED`, `NATIVE_DENY` | A general condition above is not met. |
+| `NOT_CANONICAL`, `NAME_INVALID`, `PLACEMENT_INVALID`, `WORKTREE_EXISTS`, `NOT_IGNORED` | The name or place is not acceptable. Reuse an existing worktree. |
+| `START_COMMAND_UNVERIFIED` | The project has a start command, or its state is not known yet. |
+| `STRATEGY_UNVERIFIED`, `GIT_UNSAFE` | Creating could run something that was not approved. |
+| `SESSIONS_NOT_IDLE` | A child session is working, or there are more than 200. |
+| `OTHER_SESSION`, `TARGET_INVALID` | The move is outside what is allowed. |
+| `MOVE_UNCONFIRMED` | The session or one of its children has not been seen at the target. No delegation until then. |
+| `CREATION_UNVERIFIED [<id>]` | See the next section. |
+| `CHECK_FAILED` | A check could not be completed. |
+
+**After a host start**, `START_COMMAND_UNVERIFIED` is normal: the host sends the
+project's state only as an event, and Freedom cannot ask for it. In the pinned-host
+test the event came with activity after about a minute. Time alone never allows a
+creation. Listing and moving to an existing worktree do not wait for it.
+
+### Recovery after an unverified creation
+
+Freedom records each creation before it runs and removes the record only when the
+result is verified. If the host stops, the tool fails or the worktree appears in
+an unexpected place, the record stays, also after a restart, and the project
+accepts no creation and no move. Nothing is deleted or retried automatically. A
+missing directory does not clear the record, because the worktree may be elsewhere.
+
+1. Compare `git worktree list` and the host's worktree list with what you expect,
+   and clean up what the creation left behind. Removing it with Git alone leaves
+   the host's entry: remove it in the host, or let the host compare its list again
+   with `POST /api/worktree/refresh` and the body `{"projectID": "<id>"}`.
+2. Add the id from the refusal to `"recovered": ["<id>"]` in `worktree` and restart.
+3. On the next attempt Freedom checks the recorded paths and both lists. It keeps
+   the record while a path exists or is listed, or while either list has a new
+   entry named like the creation (`<name>`, or `<name>-2` to `<name>-10`, the names
+   the host uses), wherever it is.
+
+An unconfirmed move blocks delegation in that session only. If the session itself
+has not moved, repeat the move to the same target. If a child stayed behind,
+repeating does not move it: the move keeps reporting `PARTIAL`, and delegation
+stays blocked. Murrue cannot resolve this; start a new session.
+This relies on a single server process; see
+[What is not guaranteed](#what-is-not-guaranteed).
+
+A worktree made with `git worktree add` is unknown to the host, and refused as
+`TARGET_INVALID`, until the same refresh.
+
+### What is not guaranteed
+
+1. Another process that uses the same host database can change the start command
+   unseen, and if it runs the same session, a delegation and a move can pass each
+   other. One server process is assumed, not enforced.
+2. The host's effective `worktree.directory` cannot be read in advance. A wrong
+   place is detected after the creation, not prevented.
+3. The plugin list does not prove what a plugin does.
+4. Git settings, hooks, paths and sessions can change between check and use.
+5. A child session that starts working right after the check can be moved.
+
 ## What is and is not guaranteed
 
 - **Native projection.** Guaranteed: the host evaluates the rules. Not
@@ -300,7 +441,8 @@ logged, and a logging failure never loosens a decision.
 
 Generate `options.policy` from the single source of truth and keep the profile
 definitions in one place. Do not write `agents["freedom/*"]` in OpenCode's own
-configuration (Gate F-1(b) is unobserved; a same-named definition may be
+configuration, except the `permissions` entry for
+[worktree tools](#murrues-worktree-tools-opt-in) (Gate F-1(b) is unobserved; a same-named definition may be
 treated as a collision and removed). Allow direct MCP servers with `mcp` rules
 and a portal by tool-name prefix; leave Personal/Work portals, write-capable
 portal tools, Cloudflare-side Code Mode and real credentials out until

@@ -10,6 +10,20 @@ export interface McpBinding {
   readonly effect: Effect;
 }
 
+export type PluginRef =
+  | { readonly type: "package"; readonly target: string; readonly version?: string }
+  | { readonly type: "local"; readonly path: string };
+
+/** The Owner's opt-in to Native worktree management by `freedom/murrue`. */
+export interface WorktreeGrant {
+  /** `root`: a project's main checkout. `directory`: the absolute parent directory of its worktrees. */
+  readonly projects: readonly { readonly root: string; readonly directory: string }[];
+  /** Every non-builtin plugin of the host; the Owner vouches that none of them changes how worktrees are made. */
+  readonly plugins: readonly PluginRef[];
+  /** Unverified creations (by id) the Owner has cleaned up. */
+  readonly recovered: readonly string[];
+}
+
 export interface AgentPolicy {
   /** The final Native rule list for the agent (projected into the agent definition). */
   readonly rules: readonly Rule[];
@@ -18,6 +32,8 @@ export interface AgentPolicy {
   /** Strict URL prefixes. Empty = no strict fetch mode. */
   readonly fetchPrefixes: readonly string[];
   readonly codemodeFetch: "deny" | "rules";
+  /** Present only when the Owner opted in (orchestrator only). */
+  readonly worktree?: WorktreeGrant;
 }
 
 export interface ResolvedPolicy {

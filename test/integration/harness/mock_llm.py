@@ -6,6 +6,8 @@ No network beyond 127.0.0.1, no real inference, no cost. Derived from the throwa
 Behaviour is driven by a marker in the last user message that carries one:
   PLAN: [ {"tool": name, "args": {...}, "sleep": s} | {"text": "...", "sleep": s}, ... ]
 Steps execute in order, one per model call, counted by the number of tool results after that user message.
+A step may be {"tools": [{"tool", "args"}, ...]}: those calls are made in one response and count as that many results.
+With KEEP_PLAN in the same message, a background result does not end the plan.
 "$SID" in string args is replaced by the first ses_... ID found in the latest tool result.
 A step's "sleep" (seconds) delays the response so a running session can be observed; --delay adds a
 global delay to every completion request.
@@ -37,7 +39,7 @@ def text_of(content):
 
 def decide(body):
     msgs = body.get("messages", [])
-    plan_idx, plan = None, None
+    plan_idx, plan, keep = None, None, False
     for i in range(len(msgs) - 1, -1, -1):
         m = msgs[i]
         if m.get("role") == "user":
@@ -50,23 +52,27 @@ def decide(body):
                 except ValueError:
                     continue
                 if isinstance(value, list):
-                    plan_idx, plan = i, value
+                    plan_idx, plan, keep = i, value, "KEEP_PLAN" in text
                     break
     last = msgs[-1] if msgs else {}
     last_text = text_of(last.get("content"))
-    if last.get("role") == "user" and "<background-result" in last_text:
+    if last.get("role") == "user" and "<background-result" in last_text and not keep:
         return {"text": "PARENT_GOT_RESULT " + re.sub(r"\s+", " ", last_text)[:400]}
     if plan is None:
         return {"text": "NO_PLAN"}
     done = sum(1 for m in msgs[plan_idx + 1:] if m.get("role") == "tool")
-    if done >= len(plan):
+    index = 0
+    while index < len(plan) and done >= len(plan[index].get("tools", [0])):
+        done -= len(plan[index].get("tools", [0]))
+        index += 1
+    if index >= len(plan):
         tail = ""
         for m in reversed(msgs):
             if m.get("role") == "tool":
                 tail = re.sub(r"\s+", " ", text_of(m.get("content")))[:300]
                 break
         return {"text": "PLAN_DONE last_tool=" + tail}
-    step = plan[done]
+    step = plan[index]
     sid = None
     for m in reversed(msgs[plan_idx + 1:]):
         if m.get("role") == "tool":
@@ -113,7 +119,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            if "tool" in action:
+            if "tools" in action:
+                emit({"role": "assistant", "tool_calls": [{"index": i, "id": f"call_{k}_{i}", "type": "function",
+                      "function": {"name": c["tool"], "arguments": json.dumps(c.get("args", {}))}}
+                      for i, c in enumerate(action["tools"])]})
+                emit({}, "tool_calls")
+            elif "tool" in action:
                 emit({"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{k}", "type": "function",
                       "function": {"name": action["tool"], "arguments": json.dumps(action["args"])}}]})
                 emit({}, "tool_calls")

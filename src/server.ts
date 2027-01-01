@@ -1,13 +1,16 @@
-import { appendFileSync, existsSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { Plugin } from "@opencode/plugin";
 import { AgentRegistry } from "./agents/register.js";
-import { installGuard, type GuardDeps, type GuardEvaluateObservation } from "./guard/guard.js";
+import { installGuard, type GuardDeps, type GuardEvaluateObservation, type WorktreeInstall } from "./guard/guard.js";
 import type { Decision } from "./guard/decide.js";
-import { createNativePort, type FreedomContext, type NativeRegistration } from "./native.js";
+import { createGitRunner } from "./guard/git-check.js";
+import { WorktreeGuard, type WorktreeFs } from "./guard/worktree.js";
+import { createNativePort, createWorktreePort, type FreedomContext, type NativeRegistration } from "./native.js";
 import { parseOptions, type FsPort } from "./options.js";
+import type { ResolvedPolicy } from "./policy/types.js";
 
-const nodeFs: FsPort = {
+const nodeFs: FsPort & WorktreeFs = {
   realpath(p) {
     try {
       return realpathSync(p);
@@ -22,7 +25,19 @@ const nodeFs: FsPort = {
       return false;
     }
   },
+  exists(p) {
+    return lstatSync(p, { throwIfNoEntry: false }) !== undefined;
+  },
 };
+
+/** The Worktree checks, when the Owner opted the orchestrator in. Reads only static context values here. */
+function worktreeInstall(ctx: Plugin.Context, policy: ResolvedPolicy): WorktreeInstall | undefined {
+  const agent = Object.values(policy.agents).find((a) => a.worktree !== undefined);
+  if (agent === undefined) return undefined;
+  const port = createWorktreePort(ctx);
+  const git = createGitRunner(agent.worktree!.projects.flatMap((p) => [p.root, p.directory]));
+  return { port, guard: new WorktreeGuard(port, agent, { fs: nodeFs, git, platform: process.platform }) };
+}
 
 const log = (text: string): void => console.error(`[freedom] ${text}`);
 /** Never throws: a failing logger must not reach a permission decision. */
@@ -114,7 +129,7 @@ async function withdrawGuard(guard: readonly NativeRegistration[]): Promise<numb
  * R14). `allowedDirectories` is validated but has no effect.
  *
  * Safety contract (F-002, spec 4):
- * - Both guard hooks are registered before any Freedom agent. If either fails, no agent is registered.
+ * - Every guard hook is registered before any Freedom agent. If one fails, no agent is registered.
  * - If an agent registration fails, the agents registered so far are withdrawn first; the guard is withdrawn only
  *   when every agent withdrawal is confirmed (its dispose resolved). Otherwise the guard stays in place.
  * - Cleanup follows the same order: agents first, the guard only after every agent withdrawal is confirmed, each
@@ -136,6 +151,13 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
   const port = createNativePort(ctx as FreedomContext);
   // One immutable snapshot, shared by the native projection and the guard (no other policy state exists).
   const policy = parsed.options.policy;
+  let worktree: WorktreeInstall | undefined;
+  try {
+    worktree = worktreeInstall(ctx, policy);
+  } catch (e) {
+    log(`setup failed, nothing registered: ${message(e)}`);
+    return noop;
+  }
   const registry = new AgentRegistry(
     port,
     () => log("the agent.updated stream was lost: agent definitions can no longer be verified, so Freedom stays fail-closed until the host is restarted"),
@@ -148,6 +170,7 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
     policy,
     policy.observe ? makeObserver() : undefined,
     makeEvaluateTestObserver(),
+    worktree,
   );
   if (!installed.ok) {
     log(

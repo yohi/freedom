@@ -1,8 +1,9 @@
 import { ALL_AGENT_SPECS, type AnyAgentSpec } from "../agents/catalog.js";
 import { FreedomError } from "../errors.js";
-import type { EvaluateEvent, ExecuteBeforeEvent, NativePort, NativeRegistration } from "../native.js";
+import type { EvaluateEvent, ExecuteBeforeEvent, NativePort, NativeRegistration, WorktreePort } from "../native.js";
 import type { AgentState } from "../prepare/machine.js";
 import { DEFAULT_RESOLVED_POLICY } from "../policy/legacy.js";
+import { WORKTREE_TOOLS } from "../policy/resolve.js";
 import type { AgentID, AgentPolicy, ResolvedPolicy } from "../policy/types.js";
 import type { OrchestratorRole, Role } from "./matrix.js";
 import {
@@ -17,6 +18,7 @@ import {
   type Decision,
   type DecisionSubject,
 } from "./decide.js";
+import type { WorktreeGuard } from "./worktree.js";
 
 /** Spec 7 identity classes. `FREEDOM` = the ID is in the catalog. */
 export type Identity = { kind: "FREEDOM"; id: string } | { kind: "NON_FREEDOM"; id: string } | { kind: "UNIDENTIFIED" };
@@ -38,6 +40,8 @@ export interface GuardDeps {
   readonly policy?: ResolvedPolicy;
   /** WebFetch call records for path confirmation (spec 8.2). One per installed guard; WebFetch only, never used for MCP. */
   readonly ledger?: WebfetchLedger;
+  /** Present when the Owner opted `freedom/murrue` in to the Worktree tools. */
+  readonly worktree?: Pick<WorktreeGuard, "before" | "after" | "delegation">;
   /** Called only for an actual tighten / block. `applied` is whether the change was confirmed. Never alters a decision. */
   readonly observe?: (decision: Decision, applied: boolean) => void;
   /** Test-only paired evidence for one evaluate-hook invocation; never affects authorization. */
@@ -231,6 +235,20 @@ function recordWebfetch(deps: GuardDeps, event: ExecuteBeforeEvent, tool: unknow
 }
 
 /**
+ * The checks behind an orchestrator's `worktree` opt-in, for a call every other rule let pass: the Worktree tools
+ * themselves, and delegation while a move is unconfirmed. Returns the reason of a refusal.
+ */
+async function worktreeRefusal(deps: GuardDeps, event: ExecuteBeforeEvent, key: string, subject: DecisionSubject, agent: AgentPolicy | undefined): Promise<string | undefined> {
+  if (subject.kind !== "MANAGED" || subject.spec.role !== "orchestrator" || agent?.worktree === undefined) return undefined;
+  const tools: readonly string[] = WORKTREE_TOOLS;
+  const own = tools.includes(key) || tools.includes(event.tool);
+  if (!own && key !== "subagent") return undefined;
+  if (deps.worktree === undefined) return "CHECK_FAILED";
+  if (!own) return deps.worktree.delegation(event);
+  return (await delegatesVerified(deps, [subject.spec.id])) ? deps.worktree.before(event) : "AGENT_UNVERIFIED";
+}
+
+/**
  * `tool.hook("execute.before")`. Identity comes from `event.agent` only (spec 7). Rejects with `GUARD_BLOCKED`
  * for a guarded agent's tool outside its role's allowlist or denied by the owner policy, and for an UNIDENTIFIED
  * caller. The same rule applies to nested Code Mode calls (`codemode: true`). An allow/ask capability is never a
@@ -261,6 +279,10 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
     : undefined;
   const decision = decideTool(subject, tool, info, { ...call, delegatesVerified: verified }, agentPolicyOf(policy, subject), policy.source);
   if (decision.disposition !== "BLOCK") {
+    const refusal = await worktreeRefusal(deps, event, permissionKey(tool, info), subject, agentPolicyOf(policy, subject));
+    if (refusal !== undefined) {
+      throw new FreedomError("GUARD_BLOCKED", `${identity.kind === "FREEDOM" ? identity.id : "agent"} may not use tool ${tool}: ${refusal}`, { tool, reason: refusal });
+    }
     recordWebfetch(deps, event, tool, info, subject, call.codemode);
     return;
   }
@@ -291,9 +313,15 @@ const message = (e: unknown): string => {
   }
 };
 
+/** The Worktree checks and the one further hook they need. */
+export interface WorktreeInstall {
+  readonly guard: Pick<WorktreeGuard, "before" | "after" | "delegation" | "start" | "stop">;
+  readonly port: Pick<WorktreePort, "afterHook">;
+}
+
 /**
- * Registers both guard hooks through the port (the guard never sees ctx: spec 4, ledger R13). Never rejects. If the
- * second registration fails, the first is disposed and the outcome of that disposal is reported.
+ * Registers the guard hooks through the port (the guard never sees ctx: spec 4, ledger R13): two, and `execute.after` with
+ * the Worktree opt-in. Never rejects. If a registration fails, the earlier ones are disposed and the outcome is reported.
  */
 export async function installGuard(
   port: Pick<NativePort, "permissionHook" | "toolHook" | "sessionAgent">,
@@ -301,6 +329,7 @@ export async function installGuard(
   policy: ResolvedPolicy = DEFAULT_RESOLVED_POLICY,
   observe?: GuardDeps["observe"],
   onEvaluateObservation?: GuardDeps["onEvaluateObservation"],
+  worktree?: WorktreeInstall,
 ): Promise<GuardInstall> {
   const deps: GuardDeps = {
     state: (id) => registry.state(id),
@@ -310,23 +339,26 @@ export async function installGuard(
     ledger: new WebfetchLedger(),
     observe,
     onEvaluateObservation,
+    ...(worktree !== undefined ? { worktree: worktree.guard } : {}),
   };
-  let evaluate: NativeRegistration;
+  const registrations: NativeRegistration[] = [];
   try {
-    evaluate = await port.permissionHook((event) => onEvaluate(event, deps));
+    registrations.push(await port.permissionHook((event) => onEvaluate(event, deps)));
+    registrations.push(await port.toolHook((event) => onExecuteBefore(event, deps)));
+    if (worktree !== undefined) {
+      const { guard } = worktree;
+      const after = await worktree.port.afterHook((event) => guard.after(event));
+      guard.start();
+      registrations.push({
+        dispose: () => {
+          guard.stop();
+          return after.dispose();
+        },
+      });
+    }
+    return { ok: true, registrations };
   } catch (e) {
-    return { ok: false, error: message(e), residual: 0 };
-  }
-  try {
-    const tool = await port.toolHook((event) => onExecuteBefore(event, deps));
-    return { ok: true, registrations: [evaluate, tool] };
-  } catch (e) {
-    const withdrawn = await Promise.resolve()
-      .then(() => evaluate.dispose())
-      .then(
-        () => true,
-        () => false,
-      );
-    return { ok: false, error: message(e), residual: withdrawn ? 0 : 1 };
+    const withdrawn = await Promise.allSettled(registrations.map((r) => Promise.resolve().then(() => r.dispose())));
+    return { ok: false, error: message(e), residual: withdrawn.filter((w) => w.status === "rejected").length };
   }
 }
