@@ -81,7 +81,7 @@ Hostでは呼び出しがCode Mode扱いになり、Guardが拒否する。
 
 ### 共通
 
-1. `ctx.app.version` が `2.5.1`、Agentが `freedom/murrue` で定義が `VERIFIED`。
+1. OSがLinux（他は未検証のため、何も実行せず拒否する）、`ctx.app.version` が `2.5.1`、Agentが `freedom/murrue` で定義が `VERIFIED`。
 2. `codemode` が `false`。Tool名と `info.options.namespace` が固定Hostの値と一致する。
 3. Sessionの `projectID` とディレクトリが現在のLocationと一致し、`workspaceID` がない。
 4. Locationの正規checkoutが `projects` の1件と、realpathを含めて一致する。
@@ -128,7 +128,6 @@ Guard内部で `git` を `execFile` で直接起動する。Shellは使わず、
 
 実行ファイルはHostと同じく `PATH` の最初の `git` を使う。そこに至るまでに相対・空の項目や、許可済みの
 `root`・配置先の中を指す項目（リンク先を含む）があれば、Agentが置いた `git` を実行し得るため、何も実行せず拒否する。
-macOSの `/usr/bin/git` は、Hostが別のGitに置き換えるため拒否する。
 
 値は読まず、設定名だけを扱う。上から順に実行し、拒否が出たら次を実行しない。`includeIf` は
 新しいWorktreeで条件が変わり得るため、partial cloneは取得時に外部Helperが動き得るため、
@@ -152,7 +151,9 @@ Pluginインスタンスになるため、確認待ちの記録はSDKの `ctx.st
   Session、現在のLocation、記録した全配下Sessionが移動先にあることを確認できた場合だけ記録を
   消して委譲を許可する。**完了するまで全ての委譲を拒否する**。配下の移動が失敗していれば、
   `execute.after` で結果を部分失敗として差し替える。Toolエラー時も記録を残す。
-- **移動の復旧**: 未確認の移動は同じ移動先にだけ再試行できる。解消しない場合はOwnerに報告する。
+- **移動の復旧**: 未確認の移動は同じ移動先にだけ再試行できる。Hostは移動元の現在地にいる子だけを連動
+  させるため、Sessionの到達後は再試行しても残った子は動かない。以前の記録も含めて確認し、残りがあれば
+  部分失敗と表示する。解消しない場合はOwnerに報告する。
 - **競合**: `ctx.storage` にはcompare-and-setがない。記録ごとに固有キーを使い、書いてから他の記録を
   探す。同時の作成は両方拒否され得るが、拒否条件は失われない。
 

@@ -36,7 +36,7 @@ function worktreeInstall(ctx: Plugin.Context, policy: ResolvedPolicy): WorktreeI
   if (agent === undefined) return undefined;
   const port = createWorktreePort(ctx);
   const git = createGitRunner(agent.worktree!.projects.flatMap((p) => [p.root, p.directory]));
-  return { port, guard: new WorktreeGuard(port, agent, { fs: nodeFs, git }) };
+  return { port, guard: new WorktreeGuard(port, agent, { fs: nodeFs, git, platform: process.platform }) };
 }
 
 const log = (text: string): void => console.error(`[freedom] ${text}`);

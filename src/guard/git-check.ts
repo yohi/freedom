@@ -13,7 +13,7 @@ const inside = (dir: string, p: string): boolean => p === dir || p.startsWith(`$
 /**
  * The `git` that the host starts: it has the same environment and takes the first one in PATH too. Undefined when the
  * lookup could reach a file inside `untrusted`, where agents may write: PATH has a relative or empty entry, or one of
- * those directories, before it. On macOS the host replaces the system stub by another Git, which is not reproduced here.
+ * those directories, before it. Linux only: elsewhere the host chooses its Git in other ways.
  */
 function hostGit(untrusted: readonly string[]): string | undefined {
   const bad = (p: string): boolean => untrusted.some((dir) => inside(dir, p));
@@ -24,7 +24,7 @@ function hostGit(untrusted: readonly string[]): string | undefined {
       if (bad(realpathSync(entry))) return undefined;
       accessSync(file, constants.X_OK);
       if (!statSync(file).isFile()) continue;
-      if (bad(realpathSync(file)) || (process.platform === "darwin" && file === "/usr/bin/git")) return undefined;
+      if (bad(realpathSync(file))) return undefined;
       return file;
     } catch {
       // no usable git here

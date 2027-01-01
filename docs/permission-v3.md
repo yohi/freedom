@@ -268,8 +268,9 @@ revoke access: deny the action, restart, and cancel resumable runs and jobs.
 With the optional key `worktree` on `freedom/murrue`, Murrue can list worktrees,
 create one and move its own session there with OpenCode's own tools
 (`opencode_worktree_list`, `opencode_worktree_create`, `opencode_session_move`).
-It is off by default, and only OpenCode v2.5.1 is accepted. It adds no tool, and
-does not lift the `edit` and `shell` denies. Design:
+It is off by default, and only OpenCode v2.5.1 on Linux is accepted; on any
+other version or platform all three tools are refused as `HOST_UNSUPPORTED`. It
+adds no tool, and does not lift the `edit` and `shell` denies. Design:
 `docs/superpowers/specs/2027-01-01-murrue-native-worktree-design.md`.
 
 ```jsonc
@@ -323,8 +324,8 @@ while `worktree` is set.
 
 ### What is checked on each call
 
-- All: host version, verified agent definition, direct call, tool namespace, own
-  session at the current location, allowed project, plugin list.
+- All: Linux, host version, verified agent definition, direct call, tool
+  namespace, own session at the current location, allowed project, plugin list.
 - Create: called from the canonical checkout, a plain lower-case name, a new
   directory in the configured place, only the `git` strategy, no project start
   command, Git settings and hooks that run nothing, no working child session.
@@ -338,8 +339,7 @@ The `PATH` of the OpenCode process must reach `git` without a relative or empty
 entry, or one inside a listed project or its worktree directory (for example
 `./node_modules/.bin`), before it: an agent that may edit there could replace
 `git`. Otherwise creating is refused as `GIT_UNSAFE` and moving as
-`TARGET_INVALID`; put such entries after the system directories. On macOS the
-system stub `/usr/bin/git` is refused too, because the host uses another Git.
+`TARGET_INVALID`; put such entries after the system directories.
 
 Uncommitted and untracked files are not carried over.
 
@@ -384,7 +384,8 @@ missing directory does not clear the record, because the worktree may be elsewhe
 
 An unconfirmed move blocks delegation in that session only. If the session itself
 has not moved, repeat the move to the same target. If a child stayed behind,
-repeating does not move it: start a new session.
+repeating does not move it: the move keeps reporting `PARTIAL`, and delegation
+stays blocked. Murrue cannot resolve this; start a new session.
 
 A worktree made with `git worktree add` is unknown to the host, and refused as
 `TARGET_INVALID`, until the same refresh.

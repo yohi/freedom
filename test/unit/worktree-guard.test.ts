@@ -52,7 +52,7 @@ function world() {
 }
 type World = ReturnType<typeof world>;
 
-async function open(w: World, o: { directory?: string; port?: Partial<WorktreePort>; events?: unknown[] | "lost" | "throws"; recovered?: string[]; version?: string; project?: string } = {}) {
+async function open(w: World, o: { directory?: string; port?: Partial<WorktreePort>; events?: unknown[] | "lost" | "throws"; recovered?: string[]; version?: string; project?: string; platform?: NodeJS.Platform; git?: GitRunner } = {}) {
   const policy = agentPolicy(o.recovered);
   const real = (p: string): string | undefined => {
     for (const [from, to] of w.links) if (p === from || p.startsWith(`${from}/`)) return real(to + p.slice(from.length));
@@ -81,13 +81,13 @@ async function open(w: World, o: { directory?: string; port?: Partial<WorktreePo
     },
     ...o.port,
   };
-  const git: GitRunner = async (_r, args) => {
+  const git: GitRunner = o.git ?? (async (_r, args) => {
     if (args[0] === "config") return { code: 0, stdout: w.config.join("\0") };
     if (args[0] === "rev-parse") return { code: 0, stdout: ".git/hooks\n" };
     if (args[0] === "worktree") return { code: 0, stdout: w.git.map((d) => `worktree ${d}\0\0`).join("") };
     return { code: 0, stdout: "" };
-  };
-  const guard = new WorktreeGuard(port, policy, { fs, git });
+  });
+  const guard = new WorktreeGuard(port, policy, { fs, git, platform: o.platform ?? "linux" });
   guard.start();
   await tick();
   return guard;
@@ -118,6 +118,21 @@ describe("common checks", () => {
     w.addWorktree();
     await g.after(done(c, { directory: WT }));
     expect(await g.before(move())).toBeUndefined();
+  });
+  it.each(["darwin", "win32", "freebsd"] as const)("refuses every tool on the unverified platform %s before touching anything", async (platform) => {
+    const w = world();
+    w.addWorktree();
+    const touched: string[] = [];
+    const spy = (name: string) => async (): Promise<never> => { touched.push(name); throw new Error(name); };
+    const g = await open(w, {
+      platform, git: spy("git"),
+      port: {
+        plugins: spy("plugins"), worktrees: spy("worktrees"), session: spy("session"), children: spy("children"), hostRules: spy("rules"),
+        storage: { set: spy("set"), remove: spy("remove"), scan: spy("scan") },
+      },
+    });
+    for (const c of [call(LIST), create("new"), move()]) expect(await g.before(c)).toBe("HOST_UNSUPPORTED");
+    expect(touched).toEqual([]);
   });
   const cases: [string, string, (w: World) => Parameters<typeof open>[1] | void, object?][] = [
     ["another host version", "HOST_UNSUPPORTED", () => ({ version: "2.5.2" })],
@@ -454,6 +469,45 @@ describe("unconfirmed moves and delegation", () => {
     const fine = done(ok.m, { directory: WT });
     await ok.g.after(fine);
     expect(text(fine)).toBe("ok");
+  });
+  it("a retry that cannot bring a left child along is not shown as a success", async () => {
+    const { w, g, m } = await moving(["a", "b"]);
+    w.place(SELF, WT); w.place("b", WT);
+    await g.after(done(m, { directory: WT }));
+    const there = await open(w, { directory: WT });
+    for (let i = 0; i < 2; i++) { // the host moves only the children at the session's own place: "a" stays
+      const again = move();
+      expect(await there.before(again)).toBeUndefined();
+      const e = done(again, { directory: WT });
+      await there.after(e);
+      expect(text(e)).toMatch(/PARTIAL: 1 of 2 .*repeating.*does not.*Human Owner/s);
+      expect(text(e)).not.toContain("ok");
+      expect(await there.delegation(sub())).toBe("MOVE_UNCONFIRMED");
+    }
+    expect(w.store.size, "every record is kept").toBe(3);
+    w.place("a", WT);
+    const last = move();
+    expect(await there.before(last)).toBeUndefined();
+    const fine = done(last, { directory: WT });
+    await there.after(fine);
+    expect(text(fine)).toBe("ok");
+    expect(await there.delegation(sub())).toBeUndefined();
+  });
+  it("a retry before the session moved still works, and an unreadable earlier record is no success", async () => {
+    const { w, g, m } = await moving(["a"]);
+    await g.after(failed(m));
+    const again = move();
+    expect(await g.before(again)).toBeUndefined();
+    w.place("a", WT);
+    const e = done(again, { directory: WT });
+    await g.after(e);
+    expect(text(e)).toBe("ok");
+    const third = move();
+    expect(await g.before(third)).toBeUndefined();
+    w.store.set([...w.store.keys()][0]!, { broken: true });
+    const broken = done(third, { directory: WT });
+    await g.after(broken);
+    expect(text(broken)).toMatch(/PARTIAL.*could not be confirmed/s);
   });
   it("only the same target can be retried, and earlier descendants stay recorded", async () => {
     const { w, g, m } = await moving(["a"]);

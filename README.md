@@ -137,7 +137,8 @@ depends on the model; it is not enforced.
 
 With a separate opt-in, Murrue can also create a Git worktree and move its own
 session there with OpenCode's own tools, still without `shell` or `edit`. It is
-off by default and limited to OpenCode v2.5.1 and the projects you list; read
+off by default and limited to OpenCode v2.5.1 on Linux and the projects you
+list; read
 [its conditions and limits](docs/permission-v3.md#murrues-worktree-tools-opt-in)
 first.
 

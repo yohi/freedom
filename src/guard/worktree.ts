@@ -31,8 +31,9 @@ export interface WorktreeFs {
   exists(p: string): boolean;
 }
 
-/** The only host whose tools, metadata and side effects were checked. */
+/** The only host and platform whose tools, metadata and side effects were checked. */
 export const WORKTREE_HOST_VERSION = "2.5.1";
+const WORKTREE_PLATFORM = "linux";
 const [LIST, CREATE, MOVE] = WORKTREE_TOOLS;
 const NAMESPACES: ReadonlyMap<string, string> = new Map([[LIST, "opencode"], [CREATE, "opencode"], [MOVE, "opencode.session"]]);
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -84,7 +85,7 @@ export class WorktreeGuard {
   constructor(
     private readonly port: WorktreePort,
     private readonly policy: AgentPolicy,
-    private readonly io: { fs: WorktreeFs; git: GitRunner },
+    private readonly io: { fs: WorktreeFs; git: GitRunner; platform: NodeJS.Platform },
   ) {}
 
   start(): void {
@@ -154,7 +155,7 @@ export class WorktreeGuard {
   private async check(event: ExecuteBeforeEvent): Promise<WorktreeReason | undefined> {
     const { host } = this.port;
     const grant = this.policy.worktree;
-    if (host.version !== WORKTREE_HOST_VERSION) return "HOST_UNSUPPORTED";
+    if (this.io.platform !== WORKTREE_PLATFORM || host.version !== WORKTREE_HOST_VERSION) return "HOST_UNSUPPORTED";
     const info = readToolInfo(event.info);
     if (event.codemode !== false || info.namespace === undefined || NAMESPACES.get(event.tool) !== info.namespace || info.permission !== undefined) return "TOOL_UNVERIFIED";
     const self = await this.port.session(event.sessionID);
@@ -339,8 +340,16 @@ export class WorktreeGuard {
   private async afterMove(event: ExecuteAfterEvent & { status: "completed" }, r: MoveRecord): Promise<void> {
     let note: string | undefined;
     try {
-      const left = await this.leftBehind(r);
-      if (left.length > 0) note = `PARTIAL: ${left.length} of ${r.descendants.length} child sessions did not move.`;
+      // Earlier moves that are still open count too: the host moves only the children at the session's own place, so a
+      // repeated move does not reach a child that an earlier one left behind.
+      const all = new Set(r.descendants);
+      const left = new Set(await this.leftBehind(r));
+      for (const earlier of await this.otherMoves(movePrefix(event.sessionID), undefined)) {
+        if (earlier === undefined) throw new Error("unreadable move record");
+        for (const id of earlier.descendants) all.add(id);
+        for (const id of await this.leftBehind(earlier)) left.add(id);
+      }
+      if (left.size > 0) note = `PARTIAL: ${left.size} of ${all.size} child sessions did not move. Once this session is at the target, repeating the move does not bring them along.`;
     } catch {
       note = "PARTIAL: whether the child sessions moved could not be confirmed.";
     }
