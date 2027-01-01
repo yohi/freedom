@@ -262,6 +262,31 @@ describe("unverified creations", () => {
     expect(await g.before(create("next"))).toMatch(/^CREATION_UNVERIFIED/);
     expect(await g.before(call(LIST))).toBeUndefined();
   });
+  it.each(["set", "scan"] as const)("refuses a start command that is announced during the record's %s, and drops the record", async (step) => {
+    const w = world();
+    let announce = () => {};
+    const announced = new Promise<void>((r) => { announce = r; });
+    const during = async (name: string) => { if (name === step) { announce(); await tick(); } };
+    const g = await open(w, { port: {
+      async *projectUpdates() {
+        yield updated();
+        await announced;
+        yield updated({ commands: { start: "x" } });
+        await new Promise(() => {});
+      },
+      storage: {
+        set: async (k, v) => { w.store.set(k, v); await during("set"); },
+        remove: async (k) => { w.store.delete(k); },
+        scan: async (prefix) => {
+          const found = [...w.store].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value }));
+          if (found.length > 0) await during("scan");
+          return found;
+        },
+      },
+    } });
+    expect(await g.before(create())).toBe("START_COMMAND_UNVERIFIED");
+    expect(w.store.size, "nothing ran for it").toBe(0);
+  });
   it("a creation in flight blocks a parallel one and a move, in any plugin instance", async () => {
     const w = world();
     w.addWorktree("/p/.wt/fine");
@@ -469,6 +494,22 @@ describe("unconfirmed moves and delegation", () => {
     const fine = done(ok.m, { directory: WT });
     await ok.g.after(fine);
     expect(text(fine)).toBe("ok");
+  });
+  it("a child that appeared after the check and stayed behind makes the result partial", async () => {
+    const { w, g, m } = await moving(["a"]);
+    w.session("late", P, SELF);
+    w.place("a", WT); w.place(SELF, WT);
+    const e = done(m, { directory: WT });
+    await g.after(e);
+    expect(text(e)).toMatch(/PARTIAL: 1 of 2 /);
+    const there = await open(w, { directory: WT });
+    expect(await there.delegation(sub())).toBe("MOVE_UNCONFIRMED");
+    w.place("late", WT);
+    const again = move();
+    expect(await there.before(again)).toBeUndefined();
+    const fine = done(again, { directory: WT });
+    await there.after(fine);
+    expect(text(fine), "children at the target are not left behind").toBe("ok");
   });
   it("a retry that cannot bring a left child along is not shown as a success", async () => {
     const { w, g, m } = await moving(["a", "b"]);

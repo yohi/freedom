@@ -393,7 +393,8 @@ A worktree made with `git worktree add` is unknown to the host, and refused as
 ### What is not guaranteed
 
 1. Another process that uses the same host database can change the start command
-   unseen. One server process is assumed, not enforced.
+   unseen, and if it runs the same session, a delegation and a move can pass each
+   other. One server process is assumed, not enforced.
 2. The host's effective `worktree.directory` cannot be read in advance. A wrong
    place is detected after the creation, not prevented.
 3. The plugin list does not prove what a plugin does.

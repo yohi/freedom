@@ -213,6 +213,10 @@ export class WorktreeGuard {
       await this.port.storage.remove(key); // nothing ran for it
       return unverified(others[0]!.key);
     }
+    if (!this.startVerified()) { // or while the record was written
+      await this.port.storage.remove(key);
+      return "START_COMMAND_UNVERIFIED";
+    }
     this.creating.set(callKey(event), { key, record, project });
     return undefined;
   }
@@ -320,16 +324,15 @@ export class WorktreeGuard {
     for (const { value } of records) {
       const r = moveRecord(value);
       if (r === undefined || self?.directory !== r.target || this.port.host.directory !== r.target) return false;
-      if ((await this.leftBehind(r)).length > 0) return false;
-      if (r.origin !== r.target && (await this.port.children(sessionID, r.origin)).length > 0) return false;
+      if ((await this.leftBehind(sessionID, r)).length > 0) return false;
     }
     for (const { key } of records) await this.port.storage.remove(key);
     return true;
   }
 
-  /** Recorded descendants that still exist somewhere else than the target. */
-  private async leftBehind(r: MoveRecord): Promise<readonly string[]> {
-    const out: string[] = [];
+  /** Recorded descendants that still exist somewhere else than the target, and any child now at the origin. */
+  private async leftBehind(sessionID: string, r: MoveRecord): Promise<readonly string[]> {
+    const out: string[] = r.origin === r.target ? [] : [...(await this.port.children(sessionID, r.origin))];
     for (const id of r.descendants) {
       const s = await this.port.session(id);
       if (s !== undefined && s.directory !== r.target) out.push(id);
@@ -343,12 +346,13 @@ export class WorktreeGuard {
       // Earlier moves that are still open count too: the host moves only the children at the session's own place, so a
       // repeated move does not reach a child that an earlier one left behind.
       const all = new Set(r.descendants);
-      const left = new Set(await this.leftBehind(r));
+      const left = new Set(await this.leftBehind(event.sessionID, r));
       for (const earlier of await this.otherMoves(movePrefix(event.sessionID), undefined)) {
         if (earlier === undefined) throw new Error("unreadable move record");
         for (const id of earlier.descendants) all.add(id);
-        for (const id of await this.leftBehind(earlier)) left.add(id);
+        for (const id of await this.leftBehind(event.sessionID, earlier)) left.add(id);
       }
+      for (const id of left) all.add(id);
       if (left.size > 0) note = `PARTIAL: ${left.size} of ${all.size} child sessions did not move. Once this session is at the target, repeating the move does not bring them along.`;
     } catch {
       note = "PARTIAL: whether the child sessions moved could not be confirmed.";
