@@ -18,6 +18,7 @@ import {
   type Decision,
   type DecisionSubject,
 } from "./decide.js";
+import type { DocumentGuard, DocumentVerdict } from "./documents.js";
 import type { WorktreeGuard } from "./worktree.js";
 
 /** Spec 7 identity classes. `FREEDOM` = the ID is in the catalog. */
@@ -42,6 +43,8 @@ export interface GuardDeps {
   readonly ledger?: WebfetchLedger;
   /** Present when the Owner opted `freedom/murrue` in to the Worktree tools. */
   readonly worktree?: Pick<WorktreeGuard, "before" | "after" | "delegation">;
+  /** Present when the Owner opted an agent in to saving its own documents. */
+  readonly documents?: Pick<DocumentGuard, "before" | "evaluate">;
   /** Called only for an actual tighten / block. `applied` is whether the change was confirmed. Never alters a decision. */
   readonly observe?: (decision: Decision, applied: boolean) => void;
   /** Test-only paired evidence for one evaluate-hook invocation; never affects authorization. */
@@ -157,6 +160,20 @@ function notifyEvaluateObservation(
   }
 }
 
+/** The document checks, for an `edit` the rules do not already deny to an agent with the `documents` opt-in. */
+async function documentVerdict(event: EvaluateEvent, deps: GuardDeps, decision: Decision, agent: AgentPolicy | undefined): Promise<DocumentVerdict | undefined> {
+  if (agent?.documents === undefined || event.action !== "edit" || decision.freedom_decision === "deny") return undefined;
+  if (decision.freedom_decision !== "allow") return { effect: "deny", reason: "ASK_NOT_SUPPORTED" };
+  if (deps.documents === undefined) return { effect: "deny", reason: "CHECK_FAILED" };
+  return deps.documents.evaluate(event, decision.agent, agent.documents, () => delegatesVerified(deps, [decision.agent]));
+}
+
+const documentDecision = (d: Decision, v: DocumentVerdict): Decision =>
+  v.effect === "allow" ? d : Object.freeze({ ...d, freedom_decision: v.effect, reason: v.effect === "ask" ? "DOCUMENT_APPROVAL" : "DOCUMENT_REFUSED", disposition: "TIGHTEN" });
+
+const documentMessage = (id: string, v: DocumentVerdict & { effect: "deny" }): string =>
+  `Freedom: ${id} may not save this document: ${v.reason}. ${v.reason === "CHANGE_UNKNOWN" ? "The text to replace may not match exactly once: read the file and correct the call." : "Do not retry it another way."}${v.feedback ? ` ${v.feedback}` : ""}`;
+
 /**
  * `permission.hook("evaluate")`. Mutates `event` in place. Never throws (a throw would be a host defect), and
  * never loosens: the final effect is the received one or stricter (allow < ask < deny). The decision comes from
@@ -189,12 +206,14 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
       webfetch = undefined; // unreadable source data is never evidence of a normal WebFetch
     }
     const verified = isDelegation(subject, event.action) ? await delegatesVerified(deps, resources) : undefined;
-    const decision = decideEvaluate(
+    let decision = decideEvaluate(
       subject,
       { action: event.action, received, resources, webfetch, delegatesVerified: verified },
       agent,
       deps.ledger ?? NO_LEDGER,
     );
+    const document = await documentVerdict(event, deps, decision, agent);
+    if (document !== undefined) decision = documentDecision(decision, document);
     if (decision.disposition !== "TIGHTEN" || decision.freedom_decision === null) return;
     const target = decision.freedom_decision;
     let applied = false;
@@ -206,7 +225,7 @@ export async function onEvaluate(event: EvaluateEvent, deps: GuardDeps): Promise
     }
     if (applied) {
       try {
-        event.message = messageFor(decision, id, event.action);
+        event.message = document?.effect === "deny" ? documentMessage(id, document) : messageFor(decision, id, event.action);
       } catch {
         // The effect stays applied: a message that cannot be written is not a reason to loosen or re-decide.
       }
@@ -248,6 +267,12 @@ async function worktreeRefusal(deps: GuardDeps, event: ExecuteBeforeEvent, key: 
   return (await delegatesVerified(deps, [subject.spec.id])) ? deps.worktree.before(event) : "AGENT_UNVERIFIED";
 }
 
+/** Every tool that uses `edit`, for an agent with the `documents` opt-in. Returns the reason of a refusal. */
+async function documentRefusal(deps: GuardDeps, event: ExecuteBeforeEvent, key: string, subject: DecisionSubject, agent: AgentPolicy | undefined): Promise<string | undefined> {
+  if (subject.kind !== "MANAGED" || agent?.documents === undefined || key !== "edit") return undefined;
+  return deps.documents === undefined ? "CHECK_FAILED" : deps.documents.before(event, agent.documents, () => delegatesVerified(deps, [subject.spec.id]));
+}
+
 /**
  * `tool.hook("execute.before")`. Identity comes from `event.agent` only (spec 7). Rejects with `GUARD_BLOCKED`
  * for a guarded agent's tool outside its role's allowlist or denied by the owner policy, and for an UNIDENTIFIED
@@ -279,7 +304,8 @@ export async function onExecuteBefore(event: ExecuteBeforeEvent, deps: GuardDeps
     : undefined;
   const decision = decideTool(subject, tool, info, { ...call, delegatesVerified: verified }, agentPolicyOf(policy, subject), policy.source);
   if (decision.disposition !== "BLOCK") {
-    const refusal = await worktreeRefusal(deps, event, permissionKey(tool, info), subject, agentPolicyOf(policy, subject));
+    const args = [deps, event, permissionKey(tool, info), subject, agentPolicyOf(policy, subject)] as const;
+    const refusal = (await worktreeRefusal(...args)) ?? (await documentRefusal(...args));
     if (refusal !== undefined) {
       throw new FreedomError("GUARD_BLOCKED", `${identity.kind === "FREEDOM" ? identity.id : "agent"} may not use tool ${tool}: ${refusal}`, { tool, reason: refusal });
     }
@@ -330,6 +356,7 @@ export async function installGuard(
   observe?: GuardDeps["observe"],
   onEvaluateObservation?: GuardDeps["onEvaluateObservation"],
   worktree?: WorktreeInstall,
+  documents?: GuardDeps["documents"],
 ): Promise<GuardInstall> {
   const deps: GuardDeps = {
     state: (id) => registry.state(id),
@@ -340,6 +367,7 @@ export async function installGuard(
     observe,
     onEvaluateObservation,
     ...(worktree !== undefined ? { worktree: worktree.guard } : {}),
+    ...(documents !== undefined ? { documents } : {}),
   };
   const registrations: NativeRegistration[] = [];
   try {

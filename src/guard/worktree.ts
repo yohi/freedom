@@ -33,7 +33,7 @@ export interface WorktreeFs {
 
 /** The only host and platform whose tools, metadata and side effects were checked. */
 export const WORKTREE_HOST_VERSION = "2.5.1";
-const WORKTREE_PLATFORM = "linux";
+export const WORKTREE_PLATFORM = "linux";
 const [LIST, CREATE, MOVE] = WORKTREE_TOOLS;
 const NAMESPACES: ReadonlyMap<string, string> = new Map([[LIST, "opencode"], [CREATE, "opencode"], [MOVE, "opencode.session"]]);
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -70,6 +70,17 @@ function denied(rules: readonly Rule[], tool: string): boolean {
 
 const refKey = (s: PluginRef): string =>
   s.type === "local" ? JSON.stringify(["local", s.path]) : JSON.stringify(["package", s.target, s.version ?? null]);
+
+/** The host's non-builtin plugins are exactly the Owner's list, all loaded, none about to change. */
+export async function pluginsListed(port: Pick<WorktreePort, "plugins">, expected: readonly PluginRef[]): Promise<boolean> {
+  const seen: string[] = [];
+  for (const { source, active, updating } of await port.plugins()) {
+    if (source.type === "builtin") continue;
+    if ((source.type !== "local" && source.type !== "package") || !active || updating) return false;
+    seen.push(refKey(source));
+  }
+  return JSON.stringify(seen.sort()) === JSON.stringify(expected.map(refKey).sort());
+}
 
 export class WorktreeGuard {
   private readonly abort = new AbortController();
@@ -162,7 +173,7 @@ export class WorktreeGuard {
     if (self === undefined || self.projectID !== host.projectID || self.directory !== host.directory || self.workspaceID !== undefined || host.workspaceID !== undefined) return "CONTEXT_MISMATCH";
     const project = grant?.projects.find((p) => p.root === host.canonical);
     if (grant === undefined || project === undefined || this.io.fs.realpath(project.root) !== project.root) return "PROJECT_NOT_ALLOWED";
-    if (!(await this.pluginsListed(grant.plugins))) return "PLUGINS_UNVERIFIED";
+    if (!(await pluginsListed(this.port, grant.plugins))) return "PLUGINS_UNVERIFIED";
     const rules = await this.port.hostRules(event.agent);
     const own = this.policy.rules;
     if (!own.every((r, i) => rules[i]?.action === r.action && rules[i]?.resource === r.resource && rules[i]?.effect === r.effect)) return "CHECK_FAILED";
@@ -170,17 +181,6 @@ export class WorktreeGuard {
     if (event.tool === LIST) return undefined;
     const input = new Map(plainEntries(event.input) ?? []);
     return event.tool === CREATE ? this.checkCreate(event, input, project) : this.checkMove(event, input, project, self);
-  }
-
-  /** The host's non-builtin plugins are exactly the Owner's list, all loaded, none about to change. */
-  private async pluginsListed(expected: readonly PluginRef[]): Promise<boolean> {
-    const seen: string[] = [];
-    for (const { source, active, updating } of await this.port.plugins()) {
-      if (source.type === "builtin") continue;
-      if ((source.type !== "local" && source.type !== "package") || !active || updating) return false;
-      seen.push(refKey(source));
-    }
-    return JSON.stringify(seen.sort()) === JSON.stringify(expected.map(refKey).sort());
   }
 
   private async checkCreate(event: ExecuteBeforeEvent, input: ReadonlyMap<string, unknown>, project: Project): Promise<WorktreeReason | undefined> {

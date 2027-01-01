@@ -21,7 +21,9 @@ The Agent Library registers eight namespaced agents:
 - `freedom/erica`: read-only evaluation of supplied technical sources, specifications, and versioned evidence; no external source retrieval.
 
 The three advisory specialists return recommendations or designs as results; they
-do not modify files, run shell commands, delegate work, use external tools, or
+do not modify files (except that Athrun and Lacus can save
+[their own documents](docs/permission-v3.md#athruns-and-lacuss-documents-opt-in)
+when you opt in), run shell commands, delegate work, use external tools, or
 approve work on the Human Owner's behalf. They are optional specialists, not
 mandatory approval stages or an orchestrator.
 
@@ -390,6 +392,21 @@ G3 failed because a prompt the host accepted but has not started is
 indistinguishable from a never-prompted child session. Session Preparation
 (`freedom_prepare_session`) and the handoff re-check are therefore on HOLD.
 The code is in the repository but is not registered.
+
+## Saving designs and plans (Athrun and Lacus, opt-in)
+
+With `documents` in a version 3 `policy`, Athrun saves its design documents and
+Lacus its plans, instead of Kira. Off by default, and limited to the projects you
+list, to one dated Markdown file per call in `docs/superpowers/specs/` or
+`docs/superpowers/plans/`, and to OpenCode v2.5.1 on Linux. Every change to an
+existing document asks for a native approval, and `opencode run --auto` rejects
+that request instead of approving it. Your own `deny` or `ask` is never loosened.
+
+This is a check before the write, not a sandbox. Not prevented: a plugin that
+loads later and loosens the decision, a file swapped by another process between
+the check and the write, and host settings Freedom cannot see. Whether real models
+save documents well by themselves is unverified. See
+[the guide](docs/permission-v3.md#athruns-and-lacuss-documents-opt-in).
 
 ## Limits
 

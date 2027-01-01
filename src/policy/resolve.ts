@@ -3,7 +3,7 @@ import { nativeFetchRules } from "../guard/fetch-url.js";
 import { BUILTIN_PROFILES, COMPAT_PROFILES } from "./builtin.js";
 import { actionMatches, effectFor, type Rule } from "./match.js";
 import type { McpRuleInput, PolicyDocument, ProfileBody } from "./schema.js";
-import type { AgentPolicy, McpBinding, ResolvedPolicy, WorktreeGrant } from "./types.js";
+import type { AgentPolicy, DocumentsGrant, McpBinding, ResolvedPolicy, WorktreeGrant } from "./types.js";
 
 /** Namespace of an MCP server as the host derives it: every character outside [a-zA-Z0-9_-] becomes `_` (spec H-5). */
 export const normalizeNamespace = (server: string): string => server.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -16,6 +16,16 @@ export const holdRules = (): readonly Rule[] => HOLD_ACTIONS.map((action) => ({ 
 
 /** Host tools (OpenCode v2.5.1) an orchestrator may be given by the `worktree` opt-in, and only by it. */
 export const WORKTREE_TOOLS = ["opencode_worktree_list", "opencode_worktree_create", "opencode_session_move"] as const;
+
+/** The documents an agent may save with the `documents` opt-in: files directly in `directory` whose name matches `name`. */
+export interface DocumentScope {
+  readonly directory: string;
+  readonly name: RegExp;
+}
+export const DOCUMENT_SCOPES: ReadonlyMap<string, DocumentScope> = new Map([
+  ["freedom/athrun", { directory: "docs/superpowers/specs", name: /^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]{0,127}-design\.md$/ }],
+  ["freedom/lacus", { directory: "docs/superpowers/plans", name: /^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]{0,127}\.md$/ }],
+]);
 
 /** Whether rules the Owner wrote leave a deny or an ask for any resource of this tool. Built-in denies are not a refusal. */
 function refused(owner: readonly Rule[], tool: string): boolean {
@@ -34,6 +44,12 @@ const worktreeCeiling = (owner: readonly Rule[], grant: WorktreeGrant | undefine
     { action: "execute", resource: "*", effect: "deny" as const },
     ...WORKTREE_TOOLS.filter((t) => !refused(owner, t)).map((action) => ({ action, resource: "*", effect: "allow" as const })),
   ]),
+];
+
+/** With the opt-in the agent edits nothing but its documents. The guard checks each call: a path pattern does not see links. */
+const documentRules = (owner: readonly Rule[], scope: DocumentScope): readonly Rule[] => [
+  { action: "edit", resource: "*", effect: "deny" },
+  ...(refused(owner, "edit") ? [] : [{ action: "edit", resource: `${scope.directory}/*.md`, effect: "allow" as const }]),
 ];
 
 /**
@@ -79,6 +95,11 @@ const freezeGrant = (g: WorktreeGrant): WorktreeGrant => Object.freeze({
   recovered: Object.freeze([...g.recovered]),
 });
 
+const freezeDocuments = (g: DocumentsGrant): DocumentsGrant => Object.freeze({
+  projects: Object.freeze([...g.projects]),
+  plugins: Object.freeze(g.plugins.map((p) => Object.freeze({ ...p }))),
+});
+
 function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<string>): AgentPolicy | string {
   const override = doc.agents.get(spec.id);
   // The Owner writes `default` for the specialists; it must not hand an orchestrator their permissions.
@@ -114,6 +135,8 @@ function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<str
   if (override !== undefined) apply(override);
   rules.push(...nativeFetchRules(prefixes));
   if (spec.role === "orchestrator") rules.push(...orchestratorCeiling(rules), ...worktreeCeiling(owner, override?.worktree));
+  const scope = DOCUMENT_SCOPES.get(spec.id);
+  if (override?.documents !== undefined && scope !== undefined) rules.push(...documentRules(owner, scope));
   rules.push(...holdRules());
   if (rules.length > MAX_RESOLVED_RULES) return "an agent resolves to more than 512 rules";
 
@@ -123,6 +146,7 @@ function resolveAgent(spec: AnyAgentSpec, doc: PolicyDocument, warnings: Set<str
     fetchPrefixes: Object.freeze([...prefixes]),
     codemodeFetch,
     ...(override?.worktree !== undefined ? { worktree: freezeGrant(override.worktree) } : {}),
+    ...(override?.documents !== undefined ? { documents: freezeDocuments(override.documents) } : {}),
   });
 }
 

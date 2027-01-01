@@ -403,6 +403,93 @@ A worktree made with `git worktree add` is unknown to the host, and refused as
 4. Git settings, hooks, paths and sessions can change between check and use.
 5. A child session that starts working right after the check can be moved.
 
+## Athrun's and Lacus's documents (opt-in)
+
+With the optional key `documents`, `freedom/athrun` can save its design documents
+and `freedom/lacus` its plans themselves. Without it both stay read-only, and
+Kira saves documents as before. Design (Japanese):
+`docs/superpowers/specs/2027-01-02-specialist-document-write-design.md`.
+
+```jsonc
+{
+  "version": 3,
+  "agents": {
+    "freedom/athrun": {
+      "documents": {
+        "projects": ["/srv/example/project"],
+        "plugins": [{ "type": "package", "target": "@yohi/freedom", "version": "0.10.0" }]
+      }
+    },
+    "freedom/lacus": {
+      "documents": {
+        "projects": ["/srv/example/project"],
+        "plugins": [{ "type": "package", "target": "@yohi/freedom", "version": "0.10.0" }]
+      }
+    }
+  }
+}
+```
+
+- `projects`: the real path of each project's main checkout. Its worktrees that
+  Git has registered are included.
+- `plugins`: as for [worktree tools](#murrues-worktree-tools-opt-in), every
+  plugin that is not built into the host. By listing one you vouch that it does
+  not loosen an `edit` decision.
+
+| Agent | May save |
+| --- | --- |
+| `freedom/athrun` | `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` |
+| `freedom/lacus` | `docs/superpowers/plans/YYYY-MM-DD-<topic>.md` |
+
+`<topic>` uses `a-z`, `0-9`, `.`, `_` and `-`. The opt-in replaces wider `edit`
+rules of the agent. A `deny` or `ask` you wrote for `edit` keeps it read-only.
+
+A new document is saved without a prompt. **Every change to an existing one needs
+a native approval**, committed or not. That request saves nothing: "always"
+counts once, and OpenCode's automatic approval does not approve it
+(`opencode run --auto` rejects it). Deleting, moving, and changing several files at
+once are refused.
+
+### Document refusals
+
+| Reason | Meaning |
+| --- | --- |
+| `HOST_UNSUPPORTED` | Not OpenCode v2.5.1 on Linux. |
+| `CONTEXT_MISMATCH` | The session is elsewhere, was not started at the root of the checkout, or the host offers its `cd` tool. |
+| `PROJECT_NOT_ALLOWED` | The project is not listed, or Git does not know this worktree. |
+| `PLUGINS_UNVERIFIED` | The plugin list differs from `plugins`. |
+| `FORMATTER_POSSIBLE` | The host could run a formatter on the document, or that cannot be ruled out. |
+| `PATH_NOT_ALLOWED`, `CHANGE_NOT_ALLOWED`, `TARGET_NOT_REGULAR` | Not the agent's own document, not one addition or change (adding over an existing file is neither), or a link. |
+| `CHANGE_UNKNOWN` | The text to replace does not match exactly once. Correct the call. |
+| `NOT_APPROVED`, `TARGET_CHANGED` | The change was not approved, or the file changed before the answer. |
+| `ASK_NOT_SUPPORTED` | A host rule asks for `edit`. An `ask` never becomes `allow`; allow `edit` for these agents in the host's configuration, or use Kira. |
+| `AGENT_UNVERIFIED`, `TOOL_UNVERIFIED`, `CALL_UNVERIFIED`, `CHECK_FAILED` | The agent, tool, call or a check could not be confirmed. |
+
+A formatter is a command the host runs after a write, and plugins cannot read its
+effective setting. Freedom reads every configuration file and variable the host
+reads, and refuses when one has a `formatter` other than `false` or cannot be
+parsed, or when a remote (well-known) configuration is registered. After removing
+one, restart the host. Values are neither logged nor shown.
+
+### What is not guaranteed for documents
+
+- The host follows links when it writes. Another process that swaps the file
+  between the last check and the write is not stopped; the check only makes that
+  moment short.
+- A listed plugin that loads later can loosen the checks for links and approvals.
+  Paths outside the agent's directory stay denied then only while no host rule
+  allows `edit`.
+- A host policy that demands approval (`experimental.tool.auto` denied for
+  `edit`) asks after Freedom's last check, and the target is not checked again
+  after that answer.
+- Switching the host's `machines` flag on while it runs can bring back a working
+  directory stored earlier, before the `cd` tool that Freedom looks for appears.
+- A program that embeds the host can pass configuration Freedom cannot see.
+- The request is marked as one a person must answer. OpenCode's own clients respect
+  that; another program with access to the server's API can still answer it.
+- A step interrupted during an approval can leave its request open. Answering it
+  writes nothing.
+
 ## What is and is not guaranteed
 
 - **Native projection.** Guaranteed: the host evaluates the rules. Not
@@ -411,8 +498,11 @@ A worktree made with `git worktree add` is unknown to the host, and refused as
 - **Action ceiling.** Guaranteed: host-added rules cannot add a new action or
   turn `ask` into `allow`. Not guaranteed: resource-level control; another rule
   in the same action may allow more paths, URLs or commands.
-- **Freedom-enforced extras.** Only strict URL prefixes and per-server `mcp`
-  resolution. Nothing else is enforced at resource level.
+- **Freedom-enforced extras.** Only strict URL prefixes, per-server `mcp`
+  resolution and, when opted in, the paths of
+  [documents](#what-is-not-guaranteed-for-documents) and
+  [worktree tools](#what-is-not-guaranteed). Nothing else is enforced at resource
+  level.
 - **Murrue's delegation.** Guaranteed: the guard compares the actual target
   agent ID with the eight specialists and requires that agent's definition to be
   verified, whatever host-wide rules allow. Not guaranteed: a plugin hook that
@@ -423,7 +513,8 @@ A worktree made with `git worktree add` is unknown to the host, and refused as
 - **MCP identity.** Guaranteed: namespace match. Not guaranteed: an
   authenticated server or portal-upstream identity.
 - **Later hooks.** A plugin registered later can rewrite an effect.
-- **Non-interactive runs.** No human approval is guaranteed.
+- **Non-interactive runs.** No human approval is guaranteed for an ordinary `ask`.
+  A change to an existing document is rejected there instead.
 - **Prompts** are not authorisation.
 - **HOLD.** `freedom_prepare_session`, session preparation, handoff and G3
   stay off and cannot be enabled by configuration.

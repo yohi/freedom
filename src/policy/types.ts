@@ -24,6 +24,14 @@ export interface WorktreeGrant {
   readonly recovered: readonly string[];
 }
 
+/** The Owner's opt-in to saving the agent's own documents (`DOCUMENT_SCOPES`). */
+export interface DocumentsGrant {
+  /** Main checkouts. Their registered worktrees are included. */
+  readonly projects: readonly string[];
+  /** Every non-builtin plugin of the host; the Owner vouches that none of them loosens an `edit` decision. */
+  readonly plugins: readonly PluginRef[];
+}
+
 export interface AgentPolicy {
   /** The final Native rule list for the agent (projected into the agent definition). */
   readonly rules: readonly Rule[];
@@ -34,6 +42,8 @@ export interface AgentPolicy {
   readonly codemodeFetch: "deny" | "rules";
   /** Present only when the Owner opted in (orchestrator only). */
   readonly worktree?: WorktreeGrant;
+  /** Present only when the Owner opted in (agents in `DOCUMENT_SCOPES` only). */
+  readonly documents?: DocumentsGrant;
 }
 
 export interface ResolvedPolicy {

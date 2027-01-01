@@ -4,8 +4,8 @@ import { isFetchPrefix, MAX_FETCH_PREFIXES } from "../guard/fetch-url.js";
 import { BUILTIN_PROFILES } from "./builtin.js";
 import { isEffect, type Effect, type Rule } from "./match.js";
 import { plainArray, plainEntries, plainStringArray } from "./plain.js";
-import { resolveDocument } from "./resolve.js";
-import type { PluginRef, ResolvedPolicy, WorktreeGrant } from "./types.js";
+import { DOCUMENT_SCOPES, resolveDocument } from "./resolve.js";
+import type { DocumentsGrant, PluginRef, ResolvedPolicy, WorktreeGrant } from "./types.js";
 
 export interface McpRuleInput {
   readonly server: string;
@@ -24,6 +24,7 @@ export interface ProfileDef extends ProfileBody {
 export interface AgentOverride extends ProfileBody {
   readonly profile: string | undefined;
   readonly worktree?: WorktreeGrant;
+  readonly documents?: DocumentsGrant;
 }
 /** The validated, plain intermediate form of a v3 `policy` option. Never aliases the raw input. */
 export interface PolicyDocument {
@@ -164,12 +165,34 @@ function parsePluginRef(raw: unknown): PluginRef | undefined {
   return pattern(version) ? { type: "package", target, version } : undefined;
 }
 
+function parsePlugins(raw: unknown, owner: string): Parsed<PluginRef[]> {
+  const items = plainArray(raw, 1, MAX_WORKTREE_ENTRIES);
+  if (items === undefined) return fail(`${owner}.plugins must be an array of 1 to 64 entries`);
+  const plugins: PluginRef[] = [];
+  for (const item of items) {
+    const ref = parsePluginRef(item);
+    if (ref === undefined) return fail(`a ${owner} plugin must be a package target or an absolute local path`);
+    if (plugins.some((x) => JSON.stringify(x) === JSON.stringify(ref))) return fail(`a ${owner} plugin is listed twice`);
+    plugins.push(ref);
+  }
+  return { ok: true, value: plugins };
+}
+
+function parseDocuments(raw: unknown): Parsed<DocumentsGrant> {
+  const m = exact(raw, ["projects", "plugins"]);
+  if (m === undefined) return fail("documents must contain only projects and plugins");
+  const projects = plainArray(m.get("projects"), 1, MAX_WORKTREE_ENTRIES);
+  if (projects === undefined || !projects.every(absolute)) return fail("documents.projects must be an array of 1 to 64 absolute, normalised paths");
+  if (new Set(projects).size !== projects.length) return fail("a documents project is listed twice");
+  const plugins = parsePlugins(m.get("plugins"), "documents");
+  return plugins.ok ? { ok: true, value: { projects: projects as string[], plugins: plugins.value } } : plugins;
+}
+
 function parseWorktree(raw: unknown): Parsed<WorktreeGrant> {
   const m = exact(raw, ["projects", "plugins"], ["recovered"]);
   if (m === undefined) return fail("worktree must contain only projects, plugins and recovered");
   const rawProjects = plainArray(m.get("projects"), 1, MAX_WORKTREE_ENTRIES);
-  const rawPlugins = plainArray(m.get("plugins"), 1, MAX_WORKTREE_ENTRIES);
-  if (rawProjects === undefined || rawPlugins === undefined) return fail("worktree.projects and worktree.plugins must be arrays of 1 to 64 entries");
+  if (rawProjects === undefined) return fail("worktree.projects must be an array of 1 to 64 entries");
   const projects: { root: string; directory: string }[] = [];
   for (const item of rawProjects) {
     const p = exact(item, ["root", "directory"]);
@@ -183,24 +206,19 @@ function parseWorktree(raw: unknown): Parsed<WorktreeGrant> {
     if (projects.some((x) => x.root === root)) return fail("a worktree project is listed twice");
     projects.push({ root, directory });
   }
-  const plugins: PluginRef[] = [];
-  for (const item of rawPlugins) {
-    const ref = parsePluginRef(item);
-    if (ref === undefined) return fail("a worktree plugin must be a package target or an absolute local path");
-    if (plugins.some((x) => JSON.stringify(x) === JSON.stringify(ref))) return fail("a worktree plugin is listed twice");
-    plugins.push(ref);
-  }
+  const plugins = parsePlugins(m.get("plugins"), "worktree");
+  if (!plugins.ok) return plugins;
   let recovered: string[] = [];
   if (m.has("recovered")) {
     const list = plainArray(m.get("recovered"), 0, MAX_WORKTREE_ENTRIES);
     if (list === undefined || !list.every(pattern)) return fail("worktree.recovered must be an array of at most 64 ids");
     recovered = list as string[];
   }
-  return { ok: true, value: { projects, plugins, recovered } };
+  return { ok: true, value: { projects, plugins: plugins.value, recovered } };
 }
 
-function parseAgent(raw: unknown, orchestrator: boolean): Parsed<AgentOverride> {
-  const entries = exact(raw, [], ["profile", ...BODY_KEYS, ...(orchestrator ? ["worktree"] : [])]);
+function parseAgent(raw: unknown, id: string, orchestrator: boolean): Parsed<AgentOverride> {
+  const entries = exact(raw, [], ["profile", ...BODY_KEYS, ...(orchestrator ? ["worktree"] : []), ...(DOCUMENT_SCOPES.has(id) ? ["documents"] : [])]);
   if (entries === undefined) return fail("an agent entry contains an unsupported key or is not a plain object");
   let profile: string | undefined;
   if (entries.has("profile")) {
@@ -210,6 +228,10 @@ function parseAgent(raw: unknown, orchestrator: boolean): Parsed<AgentOverride> 
   }
   const body = parseBody(entries);
   if (!body.ok) return body;
+  if (entries.has("documents")) {
+    const documents = parseDocuments(entries.get("documents"));
+    return documents.ok ? { ok: true, value: { ...body.value, profile, documents: documents.value } } : documents;
+  }
   if (!entries.has("worktree")) return { ok: true, value: { ...body.value, profile } };
   const worktree = parseWorktree(entries.get("worktree"));
   if (!worktree.ok) return worktree;
@@ -283,7 +305,7 @@ function parseAgents(map: ReadonlyMap<string, unknown>, profiles: ReadonlyMap<st
     if (list === undefined) return fail("agents must be a plain object");
     for (const [id, value] of list) {
       if (!known.has(id)) return fail("unsupported agent");
-      const a = parseAgent(value, known.get(id) === true);
+      const a = parseAgent(value, id, known.get(id) === true);
       if (!a.ok) return a;
       if (a.value.profile !== undefined && !exists(a.value.profile)) return fail("an agent references an unknown profile");
       agents.set(id, a.value);

@@ -7,7 +7,7 @@
  * writable storage). It never downloads the Host: `fetch-host.sh` is fed from the cache directory FREEDOM_HOST_CACHE,
  * which the operator seeds with the pinned tarball.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -31,8 +31,16 @@ export type V3Step = V3Call | { tools: V3Call[]; sleep?: number };
 /** Paths of one run root, for options that must mention them. `repo` is the realpath the host reports. */
 export interface RunPaths { root: string; repo: string; pkgDir: string; observerDir: string; denyDir: string }
 type FromPaths<T> = T | ((p: RunPaths) => T);
-export interface HostApi { repo: string; root: string; api(method: string, path: string, body?: unknown): Promise<unknown> }
-export interface V3Case { id: string; agent: string; steps: V3Step[]; switchTo?: string; asChild?: boolean; children?: boolean; pending?: { marker: string }; waitMs?: number;
+export interface HostApi {
+  repo: string;
+  root: string;
+  api(method: string, path: string, body?: unknown): Promise<unknown>;
+  /** The host's own command line, against the running server. Returns its exit code and output. */
+  cli(...args: string[]): Promise<{ code: number; output: string }>;
+}
+/** Answers one native request. `marker`: a file (relative to the repo) that must not appear while it is open. `link`: replaced by a symbolic link before the answer. */
+export interface Pending { marker: string; decision?: "once" | "always" | "reject"; link?: { path: string; target: string } }
+export interface V3Case { id: string; agent: string; steps: V3Step[]; switchTo?: string; asChild?: boolean; children?: boolean; pending?: Pending; waitMs?: number;
   /** Session permissions set before the prompt. */ permissions?: Rule[];
   /** A background result does not end the scripted plan. */ keepPlan?: boolean }
 export type Rule = { action: string; resource: string; effect: "allow" | "ask" | "deny" };
@@ -52,6 +60,10 @@ export interface V3Options {
   cases: FromPaths<V3Case[]>;
   /** The host's `worktree.directory`. */
   worktreeDirectory?: string;
+  /** Model id. The host picks the file tools it offers by it. Default: `scripted`. */
+  modelID?: string;
+  /** The host's `formatter` config. */
+  formatter?: unknown;
   /** Extra plugin config entries, after the observer. */
   plugins?: FromPaths<unknown[]>;
   /** Record the host facts of the worktree gate in `obs.host`. */
@@ -208,25 +220,27 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
     o.prepare?.(paths);
 
     const writeConfig = ({ mockPort }: { serverPort: number; mockPort: number; webPort?: number }) => {
+      const modelID = o.modelID ?? "scripted";
       const servers: Record<string, unknown> = {};
       for (const [server, mode] of Object.entries(o.mcp ?? {})) {
         servers[server] = { type: "local", command: [python, path.join(here, "fixtures/mcp_fixture.py"), root, mode], codemode: o.mcpCodemode ?? false };
       }
       const config = {
         $schema: "https://opencode.ai/config.json",
-        model: "mock/scripted",
+        model: `mock/${modelID}`,
         providers: {
           mock: {
             name: "Mock (scripted, no inference)",
             env: ["MOCK_API_KEY"],
             package: "@opencode/ai/providers/openai-compatible",
             settings: { baseURL: `http://127.0.0.1:${mockPort}/v1` },
-            models: { scripted: { name: "Scripted" } },
+            models: { [modelID]: { name: "Scripted" } },
           },
         },
         permissions: o.permissions ?? [],
         ...(o.agents ? { agents: o.agents } : {}),
         ...(o.experimental ? { experimental: o.experimental } : {}),
+        ...(o.formatter !== undefined ? { formatter: o.formatter } : {}),
         ...(o.worktreeDirectory ? { worktree: { directory: o.worktreeDirectory } } : {}),
         ...(Object.keys(servers).length > 0 ? { mcp: { servers } } : {}),
         plugins: [
@@ -254,6 +268,12 @@ export async function runV3(name: string, evidence: string, tarball: string, o: 
         if (!res.ok) throw new Error(`${name}: ${method} ${route} returned HTTP ${res.status}: ${text.slice(0, 300)}`);
         return text === "" ? undefined : JSON.parse(text);
       },
+      // Asynchronous: this process may have to serve the run meanwhile. The password is read inside, never an argument.
+      cli: (...args) => new Promise((resolve) => {
+        const script = 'OPENCODE_PASSWORD=$(cat "$1/server.password"); export OPENCODE_PASSWORD; shift; exec "$@"';
+        execFile("/bin/sh", [path.join(harness, "runner.sh"), "exec", root, "/bin/sh", "-c", script, "sh", root, host, ...args, "--server", `http://127.0.0.1:${started.serverPort}`],
+          { encoding: "utf8", timeout: 60_000 }, (error, stdout, stderr) => resolve({ code: error === null ? 0 : typeof error.code === "number" ? error.code : -1, output: `${stdout}\n${stderr}` })).stdin?.end();
+      }),
     };
     const drive = async (before?: (x: HostApi) => Promise<void>): Promise<V3Run["obs"]> => {
       await h.api("GET", "/api/agent");
