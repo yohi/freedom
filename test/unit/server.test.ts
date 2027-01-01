@@ -113,6 +113,33 @@ describe("plugin entry", () => {
     spy.mockRestore();
   });
 
+  it("the worktree opt-in adds the after hook and the project subscription, and only then", async () => {
+    const worktree = { projects: [{ root: "/p", directory: ".w" }], plugins: [{ type: "local", path: "/x" }] };
+    for (const grant of [false, true]) {
+      const { ctx, calls, disposed } = makeCtx({ policy: { version: 3, agents: { "freedom/murrue": grant ? { worktree } : {} } } });
+      const types: string[] = [];
+      const signals: AbortSignal[] = [];
+      Object.assign(ctx as object, {
+        app: { version: "2.5.1" }, location: { directory: "/p", project: { id: "x", directory: "/p", canonical: "/p" } },
+        event: { subscribe: (o: { types: string[]; signal: AbortSignal }) => { types.push(...o.types); signals.push(o.signal); return { [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}) }) }; } },
+      });
+      const cleanup = await setup(ctx);
+      expect(calls.toolHooks).toEqual(grant ? ["execute.before", "execute.after"] : ["execute.before"]);
+      expect(types).toEqual(grant ? ["project.updated", "agent.updated"] : ["agent.updated"]);
+      await cleanup();
+      expect(disposed.filter((d) => d.startsWith("tool:"))).toEqual(calls.toolHooks.map((h) => `tool:${h}`));
+      expect(signals.every((s) => s.aborted)).toBe(true);
+    }
+  });
+
+  it("an unreadable Location with the opt-in registers nothing and does not reject", async () => {
+    const spy = quiet();
+    const { ctx, calls } = makeCtx({ policy: { version: 3, agents: { "freedom/murrue": { worktree: { projects: [{ root: "/p", directory: ".w" }], plugins: [{ type: "local", path: "/x" }] } } } } });
+    await setup(ctx); // no app, no location
+    expect([calls.agentTransform, calls.permissionHooks, calls.toolHooks]).toEqual([0, [], []]);
+    spy.mockRestore();
+  });
+
   it("valid options registers agents and guard hooks, and no tool", async () => {
     const { ctx, calls } = makeCtx(undefined);
     await setup(ctx);
