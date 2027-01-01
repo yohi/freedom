@@ -123,7 +123,7 @@ function listFiles(root: string): string[] {
     }
   };
   walk("");
-  return out.sort();
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 type CleanupFailure = { error: unknown };

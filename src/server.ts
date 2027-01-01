@@ -4,7 +4,7 @@ import { Plugin } from "@opencode/plugin";
 import { AgentRegistry } from "./agents/register.js";
 import { installGuard, type GuardDeps, type GuardEvaluateObservation, type WorktreeInstall } from "./guard/guard.js";
 import type { Decision } from "./guard/decide.js";
-import { nodeGitRunner } from "./guard/git-check.js";
+import { createGitRunner } from "./guard/git-check.js";
 import { WorktreeGuard, type WorktreeFs } from "./guard/worktree.js";
 import { createNativePort, createWorktreePort, type FreedomContext, type NativeRegistration } from "./native.js";
 import { parseOptions, type FsPort } from "./options.js";
@@ -35,7 +35,8 @@ function worktreeInstall(ctx: Plugin.Context, policy: ResolvedPolicy): WorktreeI
   const agent = Object.values(policy.agents).find((a) => a.worktree !== undefined);
   if (agent === undefined) return undefined;
   const port = createWorktreePort(ctx);
-  return { port, guard: new WorktreeGuard(port, agent, { fs: nodeFs, git: nodeGitRunner }) };
+  const git = createGitRunner(agent.worktree!.projects.flatMap((p) => [p.root, p.directory]));
+  return { port, guard: new WorktreeGuard(port, agent, { fs: nodeFs, git }) };
 }
 
 const log = (text: string): void => console.error(`[freedom] ${text}`);

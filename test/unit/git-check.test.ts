@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkGit, gitWorktrees, nodeGitRunner, type GitRunner } from "../../src/guard/git-check.js";
+import { checkGit, createGitRunner, gitWorktrees, type GitRunner } from "../../src/guard/git-check.js";
 
 const CONFIG = ["config", "--list", "--includes", "--name-only", "-z"];
 const HOOKS = ["rev-parse", "--git-path", "hooks"];
@@ -72,12 +72,55 @@ describe("with a real repository", () => {
     git("commit", "-q", "-m", "x");
     return dir;
   };
+  it("runs only the git the host would, and none that an agent could have put there", async () => {
+    const dir = repo();
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "freedom-path-")));
+    dirs.push(outside);
+    const mark = path.join(outside, "mark");
+    const put = (folder: string, name = "git") => {
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, name), `#!/bin/sh\necho x >> ${mark}\n`, { mode: 0o755 });
+      return folder;
+    };
+    const bin = put(path.join(dir, "node_modules/.bin"));
+    const linkedDir = path.join(outside, "linked-dir");
+    fs.symlinkSync(bin, linkedDir);
+    const linkedFile = path.join(outside, "linked-file");
+    fs.mkdirSync(linkedFile);
+    fs.symlinkSync(path.join(bin, "git"), path.join(linkedFile, "git"));
+    const empty = path.join(dir, "empty"); // nothing there yet
+    fs.mkdirSync(empty);
+    const placement = put(path.join(outside, "worktrees/work/bin"));
+    const sys = process.env.PATH!;
+    const run = createGitRunner([dir, path.join(outside, "worktrees")]);
+    for (const first of ["", ".", "node_modules/.bin", "./node_modules/.bin", bin, `${dir}/x/../node_modules/.bin`, linkedDir, linkedFile, empty, placement]) {
+      process.env.PATH = `${first}:${sys}`;
+      expect(await run(dir, ["--version"]), first).toBeUndefined();
+      expect(await checkGit(dir, path.join(dir, ".w/a"), run, fs.existsSync), first).toBe("GIT_UNSAFE");
+      expect(await gitWorktrees(dir, run), first).toBeUndefined();
+    }
+    for (const none of [undefined, "", outside]) {
+      if (none === undefined) delete process.env.PATH;
+      else process.env.PATH = none;
+      expect(await run(dir, ["--version"]), String(none)).toBeUndefined();
+    }
+    expect(fs.existsSync(mark)).toBe(false);
+    // Entries after the chosen git do not matter, and the first usable one is chosen, as the host does.
+    process.env.PATH = `${sys}:./node_modules/.bin:${bin}`;
+    expect((await run(dir, ["--version"]))?.stdout).toMatch(/^git version/);
+    const own = put(path.join(outside, "own"));
+    fs.mkdirSync(path.join(outside, "folder/git"), { recursive: true });
+    fs.writeFileSync(path.join(put(path.join(outside, "plain"), "other"), "git"), "", { mode: 0o644 });
+    process.env.PATH = [path.join(outside, "missing"), path.join(outside, "folder"), path.join(outside, "plain"), own, sys].join(":");
+    expect((await run(dir, ["--version"]))?.code).toBe(0);
+    expect(fs.readFileSync(mark, "utf8")).toBe("x\n");
+  });
   it("accepts a plain repository and lists its worktrees", async () => {
     const dir = repo();
-    expect(await checkGit(dir, path.join(dir, ".w/a"), nodeGitRunner, fs.existsSync)).toBeUndefined();
-    expect(await checkGit(dir, path.join(dir, "other/a"), nodeGitRunner, fs.existsSync)).toBe("NOT_IGNORED");
-    expect(await gitWorktrees(dir, nodeGitRunner)).toEqual([dir]);
-    expect(await gitWorktrees(os.tmpdir(), nodeGitRunner)).toBeUndefined();
+    expect(await checkGit(dir, path.join(dir, ".w/a"), createGitRunner([dir]), fs.existsSync)).toBeUndefined();
+    expect(await checkGit(dir, path.join(dir, "other/a"), createGitRunner([dir]), fs.existsSync)).toBe("NOT_IGNORED");
+    expect(await gitWorktrees(dir, createGitRunner([dir]))).toEqual([dir]);
+    expect(await gitWorktrees(os.tmpdir(), createGitRunner([dir]))).toBeUndefined();
   });
   it("refuses hooks and fsmonitor without running them or changing the config", async () => {
     const dir = repo();
@@ -89,11 +132,11 @@ describe("with a real repository", () => {
     fs.copyFileSync(script, hook);
     const config = path.join(dir, ".git/config");
     const before = fs.readFileSync(config, "utf8");
-    expect(await checkGit(dir, path.join(dir, ".w/a"), nodeGitRunner, fs.existsSync)).toBe("GIT_UNSAFE");
+    expect(await checkGit(dir, path.join(dir, ".w/a"), createGitRunner([dir]), fs.existsSync)).toBe("GIT_UNSAFE");
     expect(fs.readFileSync(config, "utf8")).toBe(before);
     fs.rmSync(hook);
     fs.writeFileSync(config, `${before}[core]\n\tfsmonitor = ${script}\n`);
-    expect(await checkGit(dir, path.join(dir, ".w/a"), nodeGitRunner, fs.existsSync)).toBe("GIT_UNSAFE");
+    expect(await checkGit(dir, path.join(dir, ".w/a"), createGitRunner([dir]), fs.existsSync)).toBe("GIT_UNSAFE");
     expect(fs.existsSync(mark)).toBe(false);
   });
 });

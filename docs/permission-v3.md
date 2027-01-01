@@ -334,6 +334,13 @@ while `worktree` is set.
 Projects with Git hooks that run on checkout, `core.hooksPath` (husky), smudge
 filters (Git LFS), `includeIf` or partial clones cannot create worktrees here.
 
+The `PATH` of the OpenCode process must reach `git` without a relative or empty
+entry, or one inside a listed project or its worktree directory (for example
+`./node_modules/.bin`), before it: an agent that may edit there could replace
+`git`. Otherwise creating is refused as `GIT_UNSAFE` and moving as
+`TARGET_INVALID`; put such entries after the system directories. On macOS the
+system stub `/usr/bin/git` is refused too, because the host uses another Git.
+
 Uncommitted and untracked files are not carried over.
 
 ### Refusals

@@ -126,6 +126,10 @@ Guard内部で `git` を `execFile` で直接起動する。Shellは使わず、
 | `rev-parse --git-path hooks` | その場所に `post-checkout`、`reference-transaction`、`post-index-change` がある |
 | `check-ignore -q -- <配置先>/<name>` | 配置先が `root` 内にあり、ignoreされていない |
 
+実行ファイルはHostと同じく `PATH` の最初の `git` を使う。そこに至るまでに相対・空の項目や、許可済みの
+`root`・配置先の中を指す項目（リンク先を含む）があれば、Agentが置いた `git` を実行し得るため、何も実行せず拒否する。
+macOSの `/usr/bin/git` は、Hostが別のGitに置き換えるため拒否する。
+
 値は読まず、設定名だけを扱う。上から順に実行し、拒否が出たら次を実行しない。`includeIf` は
 新しいWorktreeで条件が変わり得るため、partial cloneは取得時に外部Helperが動き得るため、
 実測なしで安全側に倒す。Git LFSやhusky等を使うProjectは作成できない。設定は変更しない。

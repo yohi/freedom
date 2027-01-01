@@ -110,6 +110,34 @@ describe.skipIf(!ENABLED)("v3 host: worktree refusals", () => {
     expect(run.files).not.toContain("tmp/marker");
   });
 
+  it("does not run, or let the host create with, a git that an agent could have put into the project", async () => {
+    const calls = (p: RunPaths) => path.join(p.root, "tmp/fake-git.log");
+    const plugin = (p: RunPaths) => path.join(p.root, "path-plugin");
+    let ran = "";
+    const run = await go("project-path", {
+      prepare: (p) => {
+        withOld(p);
+        fs.mkdirSync(path.join(p.repo, "node_modules/.bin"), { recursive: true });
+        fs.writeFileSync(path.join(p.repo, "node_modules/.bin/git"), `#!/bin/sh\necho "$*" >> ${calls(p)}\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });
+        // Stands for an Owner's shell profile that puts project tools first: the host process itself has this PATH.
+        fs.mkdirSync(plugin(p));
+        fs.writeFileSync(path.join(plugin(p), "server.js"), `import { Plugin } from "@opencode/plugin"
+export default Plugin.define({ id: "freedom.path-fixture", async setup() { process.env.PATH = "./node_modules/.bin:/usr/bin:/bin" } })
+`);
+      },
+      plugins: (p) => [{ package: plugin(p) }],
+      freedom: (p) => policy({ worktree: grant(p, { plugins: [p.pkgDir, p.observerDir, plugin(p)].map((d) => ({ type: "local", path: d })) }) }),
+      cases: all,
+      afterCases: async (h) => { ran = fs.readFileSync(path.join(h.root, "tmp/fake-git.log"), "utf8"); },
+    });
+    expect(statuses(run, "list")).toEqual(["completed"]);
+    expect(errors(run, "create")[0]).toContain("GIT_UNSAFE");
+    expect(errors(run, "move")[0]).toContain("TARGET_INVALID");
+    untouched(run);
+    expect(ran).toContain("worktree list"); // the host does pick it, so the guard's refusal is what protects
+    expect(ran).not.toMatch(/worktree add|--includes/);
+  });
+
   const misplaced = (o: Partial<V3Options> = {}): Partial<V3Options> & Pick<V3Options, "cases"> => ({
     worktreeDirectory: ".elsewhere",
     prepare: withOld,
