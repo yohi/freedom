@@ -13,6 +13,21 @@
   Search, MCP and Owner `ask` stay on hold; see the README for limits and
   initial use conditions.
 
+## [0.9.0](https://github.com/yohi/freedom/compare/v0.8.0...v0.9.0) (2027-01-01)
+
+
+### Features
+
+* MurrueによるNative Worktreeの作成とSession移動を限定許可 ([a619dd6](https://github.com/yohi/freedom/commit/a619dd69c8d710d5c1a90e226812fe3066307f41)), closes [#2](https://github.com/yohi/freedom/issues/2) [#21](https://github.com/yohi/freedom/issues/21)
+* MurrueのNative Worktree操作と安全なSession移動を実現 ([0f26cf0](https://github.com/yohi/freedom/commit/0f26cf0e4bda8fc698ce3e9c61e8991467ea1d8e))
+
+
+### Bug Fixes
+
+* Native WorktreeのQuality Gate指摘に限定対応 ([db6b8e7](https://github.com/yohi/freedom/commit/db6b8e7d6d09f68924b11bf7497ea914bca38158))
+* 未検証OSの拒否と、移動の再試行で残った子Sessionの表示を修正 ([1527a26](https://github.com/yohi/freedom/commit/1527a26965f0026ec853eaf6d3288436a4d9bb88))
+* 移動元に残る未記録の子Sessionと、記録中のStart Command変更を検出 ([218847f](https://github.com/yohi/freedom/commit/218847f52aa1185e95472734b9abaf4bd8627de4))
+
 ## [0.8.0](https://github.com/yohi/freedom/compare/v0.7.0...v0.8.0) (2026-12-29)
 
 
