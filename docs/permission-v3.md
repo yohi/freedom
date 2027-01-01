@@ -386,6 +386,8 @@ An unconfirmed move blocks delegation in that session only. If the session itsel
 has not moved, repeat the move to the same target. If a child stayed behind,
 repeating does not move it: the move keeps reporting `PARTIAL`, and delegation
 stays blocked. Murrue cannot resolve this; start a new session.
+This relies on a single server process; see
+[What is not guaranteed](#what-is-not-guaranteed).
 
 A worktree made with `git worktree add` is unknown to the host, and refused as
 `TARGET_INVALID`, until the same refresh.
