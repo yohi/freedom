@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # Release artifact producer: no credentials or publication in this job.
 set -euo pipefail
+if [[ $# -gt 1 || ($# -eq 1 && $1 != --skip-integration) ]]; then
+  printf 'Usage: %s [--skip-integration]\n' "$0" >&2
+  exit 2
+fi
+
 bun run test
 bun run typecheck
 bun run build
-bash scripts/run-isolated-integration.sh
+if [[ $# -eq 0 ]]; then
+  bash scripts/run-isolated-integration.sh
+fi
 node --input-type=module <<'NODE'
 import fs from 'node:fs';
 const p = JSON.parse(fs.readFileSync('package.json'));
