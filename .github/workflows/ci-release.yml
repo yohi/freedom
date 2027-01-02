@@ -25,11 +25,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     uses: yohi/.github/.github/workflows/common-ci-bun.yml@97c03aaa2a1990ecc47f68280bba8538b4deaac9
     with:
       bun_version: "1.4.5"
-      commands: bash scripts/run-isolated-integration.sh --shard=${{ matrix.shard }}/4
+      commands: bash scripts/run-isolated-integration.sh --shard=${{ matrix.shard }}/5
 
   build:
     name: build / check
