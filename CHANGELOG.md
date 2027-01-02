@@ -13,6 +13,21 @@
   Search, MCP and Owner `ask` stay on hold; see the README for limits and
   initial use conditions.
 
+## [0.10.0](https://github.com/yohi/freedom/compare/v0.9.0...v0.10.0) (2027-01-02)
+
+
+### Features
+
+* AthrunとLacusによる担当文書の保存を限定許可 ([13acb9b](https://github.com/yohi/freedom/commit/13acb9b87b6905e16cd29a2052d0603fccf9dd61)), closes [#21](https://github.com/yohi/freedom/issues/21) [#2](https://github.com/yohi/freedom/issues/2) [#15](https://github.com/yohi/freedom/issues/15)
+* AthrunとLacusによる担当文書の限定保存を追加 ([3953a99](https://github.com/yohi/freedom/commit/3953a99fd50e112f8fd6bbbe38ff9334a843e612))
+
+
+### Bug Fixes
+
+* **ci:** テスト分割処理の信頼性指摘を解消 ([3787ef9](https://github.com/yohi/freedom/commit/3787ef96a6390c3b3afdb51112fa304098ed8393))
+* 承認画面の元になった状態と異なる既存文書の変更を拒否 ([e1bd312](https://github.com/yohi/freedom/commit/e1bd312da94a0ada1ff97118f8ca430d94c75ba9)), closes [#21](https://github.com/yohi/freedom/issues/21)
+* 担当外のパスについて文書の事前記録を取らない ([9ce24cf](https://github.com/yohi/freedom/commit/9ce24cf9dabef8279de3628e6f1020027afff4b6)), closes [#21](https://github.com/yohi/freedom/issues/21)
+
 ## [0.9.0](https://github.com/yohi/freedom/compare/v0.8.0...v0.9.0) (2027-01-01)
 
 
