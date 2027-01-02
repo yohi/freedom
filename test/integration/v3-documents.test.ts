@@ -66,8 +66,8 @@ describe.skipIf(!ENABLED)("v3 host: specialist documents", () => {
           changed[file] = stat === undefined ? "MISSING" : stat.isSymbolicLink() ? "LINK" : stat.isFile() ? fs.readFileSync(full, "utf8").trim() : "DIRECTORY";
         }
         outside = [...fs.readdirSync(path.join(h.root, "tmp/outside")), ...fs.readdirSync(h.root).filter((f) => f.endsWith(".md")), ...fs.readdirSync(path.join(h.repo, ".git/hooks")).filter((f) => f.endsWith(".md"))];
-        saved = await h.api("GET", "/api/permission/saved");
         await o.afterCases?.(h);
+        saved = await h.api("GET", "/api/permission/saved"); // last: `afterCases` may answer requests too
       },
     });
     results[name] = { ...summary(run), changed, outside, saved, offered: run.modelTools, pending: run.obs.cases.filter((x) => x.pending !== undefined || x.pendingView !== undefined).map((x) => [x.id, x.pendingView, x.reply]) };
