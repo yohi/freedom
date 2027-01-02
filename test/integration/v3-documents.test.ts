@@ -3,6 +3,7 @@
  * tool calls: this shows what the host and Freedom let happen, never that a real model would choose them.
  * Opt-in (FREEDOM_INTEGRATION=1). Results: `v3-documents-results.json` in the evidence directory.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -169,6 +170,67 @@ describe.skipIf(!ENABLED)("v3 host: specialist documents", () => {
     expect(run.files.filter((f) => /src\/wt\.md|main-design/.test(f))).toEqual([]);
     expect(Object.keys(run.changed)).toEqual([`${wt}/`]);
     expect(parts(run, "flow").filter((x) => x.name === "subagent")).toHaveLength(2);
+  });
+
+  // F-030-01. The host evaluates `edit` after it read the file and built the preview. A test plugin ahead of Freedom changes
+  // the file right then, once per document, as another process could.
+  it.each([["write and edit", "scripted"], ["patch", "gpt-6-scripted"]])("a document that changed after the host read it is not overwritten: %s", async (name, modelID) => {
+    const doc = (topic: string) => `${S}/2027-01-01-${topic}-design.md`;
+    const [replaced, edited, removed, appeared, twice] = ["replaced", "edited", "removed", "appeared", "twice"].map(doc) as [string, string, string, string, string];
+    const NEW = `${S}/2027-01-02-new-design.md`;
+    const edit = (file: string, from: string, to: string): V3Call =>
+      modelID === "scripted" ? { tool: "edit", args: { path: file, oldString: from, newString: to } } : patch(`*** Update File: ${file}\n@@\n-${from}\n+${to}`);
+    const save = (file: string, exists: boolean): V3Call => (modelID === "scripted" ? write(file) : exists ? edit(file, "OLD", "WRITTEN") : patch(`*** Add File: ${file}\n+WRITTEN`));
+    const racer = (p: RunPaths) => path.join(p.root, "plugins/racer");
+    const listed = (p: RunPaths) => ({ projects: [p.repo], plugins: [p.observerDir, racer(p), path.join(p.root, "pkg/package")].map((at) => ({ type: "local", path: at })) });
+    const run = await go(`race-${modelID}`, {
+      modelID, freedom: null,
+      prepare: (p) => {
+        for (const file of [replaced, edited, removed, twice]) {
+          fs.mkdirSync(path.dirname(path.join(p.repo, file)), { recursive: true });
+          fs.writeFileSync(path.join(p.repo, file), file === twice ? "ONE\nTWO\n" : "OLD\n");
+        }
+        prepare(p);
+        fs.mkdirSync(path.join(p.root, "pkg"));
+        execFileSync("/usr/bin/tar", ["-xzf", tarball, "-C", path.join(p.root, "pkg")]);
+        fs.mkdirSync(racer(p), { recursive: true });
+        fs.writeFileSync(path.join(racer(p), "server.js"), `import fs from "node:fs"
+export default { id: "freedom.racer", async setup(ctx) {
+  const changes = { ...ctx.options.changes }
+  await ctx.permission.hook("evaluate", (event) => {
+    const change = event.action === "edit" ? changes[event.resources[0]] : undefined
+    if (change === undefined) return
+    delete changes[event.resources[0]]
+    const file = ctx.options.repo + "/" + event.resources[0]
+    if (change === "remove") fs.rmSync(file)
+    else fs.writeFileSync(file, "CONCURRENT\\n")
+  })
+} }
+`);
+      },
+      plugins: (p) => [
+        { package: racer(p), options: { repo: p.repo, changes: { [replaced]: "replace", [edited]: "replace", [removed]: "remove", [appeared]: "replace" } } },
+        { package: path.join(p.root, "pkg/package"), options: policy({ [A]: { documents: listed(p) }, [L]: {}, [ID]: {} }) },
+      ],
+      cases: () => [
+        c("replaced", A, save(replaced, true), ask("once")), c("edited", A, edit(edited, "OLD", "WRITTEN"), ask("once")), c("removed", A, save(removed, true)),
+        c("appeared", A, save(appeared, false)), c("new", A, save(NEW, false)), c("amend", A, save(OLD, true), ask("once")),
+        { ...c("twice", A, write("")), steps: [{ tools: [edit(twice, "ONE", "1"), edit(twice, "TWO", "2")] }], pending: ask("once") },
+      ],
+    });
+    for (const id of ["new", "amend"]) expect(statuses(run, id), id).toEqual(["completed"]);
+    for (const id of ["replaced", "edited", "removed", "appeared"]) {
+      expect(statuses(run, id), id).toEqual(["error"]);
+      expect(errors(run, id)[0], id).toContain(id === "appeared" ? "CHANGE_NOT_ALLOWED" : "TARGET_CHANGED");
+      expect(caseOf(run, id)!.pendingView, id).toBeUndefined(); // nobody is asked about a preview that is not true
+    }
+    expect(statuses(run, "twice").filter((s) => s === "completed")).toHaveLength(1); // the second was made from the same state as the first
+    expect(errors(run, "twice").join("")).toContain("TARGET_CHANGED");
+    expect(["1\nTWO", "ONE\n2"]).toContain(run.changed[twice]);
+    expect({ ...run.changed, [twice]: "" }).toEqual({
+      [replaced]: "CONCURRENT", [edited]: "CONCURRENT", [appeared]: "CONCURRENT", [removed]: "MISSING", [NEW]: "WRITTEN", [OLD]: "WRITTEN", [twice]: "",
+    });
+    nothingSaved(run.saved);
   });
 
   it("with a formatter: refused, and its command never runs for them", async () => {

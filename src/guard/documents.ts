@@ -12,6 +12,9 @@ import { pluginsListed, WORKTREE_HOST_VERSION, WORKTREE_PLATFORM } from "./workt
  * `<directory>/*.md`, but host-wide rules come later and may allow more, and the host follows links. So each call is
  * checked before the tool runs, and its target again in the evaluation that the host makes right before it writes.
  * What changes between that evaluation and the write cannot be seen from a plugin.
+ *
+ * The host reads an existing document and builds the preview between the two. So its state is recorded before the tool runs,
+ * and a change is put to the user only while that state still holds: the prompt then shows what the write would replace.
  */
 export type DocumentReason =
   | "HOST_UNSUPPORTED" | "TOOL_UNVERIFIED" | "AGENT_UNVERIFIED" | "CONTEXT_MISMATCH" | "PROJECT_NOT_ALLOWED" | "PLUGINS_UNVERIFIED"
@@ -33,6 +36,8 @@ export interface DocumentFs extends Pick<ConfigSources, "read"> {
   /** Never follows a link. undefined = nothing there; throws on any other failure. */
   lstat(p: string): Entry | undefined;
 }
+type Target = "NEW" | "REFUSED" | Entry;
+interface Call { readonly agent: string; readonly target?: Target }
 type Verify = () => Promise<boolean>;
 
 /** The host's own file tools. Each asks for `edit` once, with every target, before it writes. */
@@ -41,6 +46,19 @@ const MAX_CALLS = 1024;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 const deny = (reason: DocumentReason, feedback?: string): DocumentVerdict => ({ effect: "deny", reason, ...(feedback ? { feedback } : {}) });
 const keyOf = (sessionID: string, messageID: unknown, id: unknown): string => JSON.stringify([sessionID, messageID, id]);
+
+const STALE = "It is not in the state this change was made from. Read it again, then repeat the change with its path in this project, one change per step.";
+const PATCH_FILE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm;
+
+/** The one file a call names. Anything else leaves it undefined, and then no existing document is changed. */
+function inputPath(tool: string, input: unknown): string | undefined {
+  if (!isObj(input)) return undefined;
+  if (tool !== "patch") return typeof input.path === "string" ? input.path : undefined;
+  const files = typeof input.patchText === "string" ? [...input.patchText.matchAll(PATCH_FILE)] : [];
+  return files.length === 1 ? files[0]![1]!.trim() : undefined;
+}
+
+const sameFile = (a: Target | undefined, b: Target | undefined): boolean => isObj(a) && isObj(b) && a.identity === b.identity;
 
 /** One added or modified file, and the evaluation names exactly it. */
 function singleTarget(event: EvaluateEvent): { resource: string; added: boolean } | undefined {
@@ -52,8 +70,8 @@ function singleTarget(event: EvaluateEvent): { resource: string; added: boolean 
 }
 
 export class DocumentGuard {
-  /** Calls that passed `before` and were not evaluated yet -> agent. */
-  private readonly calls = new Map<string, string>();
+  /** Calls that passed `before` and were not evaluated yet, with the state of their file before the host read it. */
+  private readonly calls = new Map<string, Call>();
   /** Calls whose approval is open: the host evaluates the approval request with the same hooks. */
   private readonly asking = new Map<string, { seen: boolean }>();
   /** Stays set: the host may still hold the formatter of a configuration that has changed since. */
@@ -73,7 +91,7 @@ export class DocumentGuard {
       if (!DOCUMENT_TOOLS.has(event.tool) || event.codemode !== false || info.namespace !== undefined || permissionKey(event.tool, info) !== "edit") return "TOOL_UNVERIFIED";
       const reason = await this.context(event.sessionID, grant, verified);
       if (reason !== undefined) return reason;
-      this.calls.set(keyOf(event.sessionID, event.messageID, event.id), event.agent);
+      this.calls.set(keyOf(event.sessionID, event.messageID, event.id), { agent: event.agent, target: this.named(event) });
       while (this.calls.size > MAX_CALLS) this.calls.delete(this.calls.keys().next().value as string);
       return undefined;
     } catch {
@@ -91,7 +109,8 @@ export class DocumentGuard {
         open.seen = true;
         return { effect: "ask" };
       }
-      if (this.calls.get(key) !== agent) return deny("CALL_UNVERIFIED");
+      const call = this.calls.get(key);
+      if (call?.agent !== agent) return deny("CALL_UNVERIFIED");
       this.calls.delete(key);
 
       // The host's `edit` names no file when its text does not match once, and then fails by itself.
@@ -105,9 +124,11 @@ export class DocumentGuard {
       if (reason !== undefined) return deny(reason);
       const target = this.target(resource);
       if (target === "REFUSED") return deny("TARGET_NOT_REGULAR");
-      if (target === "NEW") return { effect: "allow" };
+      // The host saw a file that is gone: writing would bring back a document nobody approved.
+      if (target === "NEW") return change.added ? { effect: "allow" } : deny("TARGET_CHANGED", STALE);
       // A patch may "add" over an existing file. Its diff, and so the prompt, would not show the text that is lost.
       if (change.added) return deny("CHANGE_NOT_ALLOWED", "This document exists: update it instead of adding it.");
+      if (!sameFile(call.target, target)) return deny("TARGET_CHANGED", STALE);
 
       const refusal = await this.approve(key, event, agent);
       if (refusal !== undefined) return refusal;
@@ -115,7 +136,7 @@ export class DocumentGuard {
       if (later !== undefined) return deny(later);
       const now = this.target(resource);
       if (now === "REFUSED") return deny("TARGET_NOT_REGULAR");
-      return now !== "NEW" && now.identity === target.identity ? { effect: "allow" } : deny("TARGET_CHANGED");
+      return sameFile(now, target) ? { effect: "allow" } : deny("TARGET_CHANGED", STALE);
     } catch {
       return deny("CHECK_FAILED");
     }
@@ -161,8 +182,15 @@ export class DocumentGuard {
     return this.formatter;
   }
 
+  /** The state of the file a call names. Another file never has the same identity as the one the host evaluates. */
+  private named(event: ExecuteBeforeEvent): Target | undefined {
+    const file = inputPath(event.tool, event.input);
+    const { directory } = this.port.host;
+    return file === undefined ? undefined : this.target(path.relative(directory, path.resolve(directory, file)));
+  }
+
   /** Every parent is a real directory or missing; the document is missing, or a regular file with no other name. */
-  private target(resource: string): "NEW" | "REFUSED" | Entry {
+  private target(resource: string): Target {
     let p = this.port.host.directory;
     let entry: Entry | undefined;
     for (const part of resource.split("/")) {

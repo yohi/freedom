@@ -53,6 +53,8 @@ function world(o: { directory?: string; platform?: NodeJS.Platform } = {}) {
 }
 type World = ReturnType<typeof world>;
 let n = 0;
+/** What the model sends: `patch` names its file in the patch text only. */
+const inputFor = (tool: string, p: string) => (tool === "patch" ? { patchText: `*** Begin Patch\n*** Update File: ${p}\n@@\n-a\n+b\n*** End Patch` } : { path: p });
 const before = (tool = "write", over: object = {}): ExecuteBeforeEvent =>
   ({ tool, codemode: false, sessionID: "s", agent: A, messageID: "m", id: `c${++n}`, input: {}, info: { options: tool === "edit" ? {} : { permission: "edit" } }, ...over }) as never;
 const evaluation = (call: ExecuteBeforeEvent, resources: string[], over: object = {}): EvaluateEvent => ({
@@ -60,14 +62,17 @@ const evaluation = (call: ExecuteBeforeEvent, resources: string[], over: object 
   metadata: { files: resources.map((f) => ({ file: f, status: "modified" })) }, source: { type: "tool", messageID: call.messageID, id: call.id }, ...over,
 });
 /** One whole call as the host runs it. Returns the final effect, or the refusal before the tool ran. */
-const save = async (w: World, resource: string | string[], o: { before?: object; evaluate?: object; tool?: string } = {}): Promise<{ effect: string; message: string }> => {
-  const call = before(o.tool, o.before);
+const save = async (w: World, resource: string | string[], o: { before?: object; evaluate?: object; tool?: string; during?: () => void } = {}): Promise<{ effect: string; message: string }> => {
+  const call = before(o.tool, { input: inputFor(o.tool ?? "write", [resource].flat()[0] ?? ""), ...o.before });
   try {
     await onExecuteBefore(call, w.deps);
   } catch (e) {
     return { effect: "blocked", message: (e as Error).message };
   }
-  const e = evaluation(call, [resource].flat(), o.evaluate);
+  // As the host does: what it reads here decides the status, unless the case says otherwise.
+  const files = [resource].flat().map((f) => ({ file: f, status: w.entries.has(`${w.at}/${f}`) ? "modified" : "added" }));
+  o.during?.();
+  const e = evaluation(call, [resource].flat(), { metadata: { files }, ...o.evaluate });
   await onEvaluate(e, w.deps);
   return { effect: e.effect, message: e.message ?? "" };
 };
@@ -170,9 +175,41 @@ describe("documents: an existing document", () => {
     w.answer = async () => { change(w); };
     expect(await save(w, OLD)).toMatchObject({ effect: "deny", message: expect.stringContaining(reason) });
   });
+  // F-030-01: the host reads the file, builds the preview, and only then asks.
+  const status = (s: string) => ({ metadata: { files: [{ file: OLD, status: s }] } });
+  const replace = (w: World) => () => { w.entries.set(`${P}/${OLD}`, file("g")); };
+  it.each(["write", "edit", "patch"])("%s: is not approved on a preview of another state", async (tool) => {
+    const changed = world();
+    expect(await save(changed, OLD, { tool, during: replace(changed) })).toMatchObject({ effect: "deny", message: expect.stringContaining("TARGET_CHANGED") });
+    const removed = world();
+    expect(await save(removed, OLD, { tool, during: () => { removed.entries.delete(`${P}/${OLD}`); } })).toMatchObject({ effect: "deny", message: expect.stringContaining("TARGET_CHANGED") });
+    const appeared = world();
+    appeared.entries.delete(`${P}/${OLD}`);
+    expect(await save(appeared, OLD, { tool, during: replace(appeared) })).toMatchObject({ effect: "deny", message: expect.stringContaining("CHANGE_NOT_ALLOWED") });
+    const appearedEarlier = world(); // after `before`, yet seen by the host
+    appearedEarlier.entries.delete(`${P}/${OLD}`);
+    expect(await save(appearedEarlier, OLD, { tool, during: replace(appearedEarlier), evaluate: status("modified") })).toMatchObject({ effect: "deny", message: expect.stringContaining("TARGET_CHANGED") });
+    for (const w of [changed, removed, appeared, appearedEarlier]) expect(w.asked).toEqual([]);
+  });
+  it("says how to go on when the preview is of another state", async () => {
+    const w = world();
+    expect((await save(w, OLD, { during: replace(w) })).message).toContain("Read it again");
+    expect((await save(w, OLD)).effect).toBe("allow");
+  });
+  it.each([
+    ["an absolute path", "write", { path: `${P}/${OLD}` }], ["a path with dots", "edit", { path: `./docs/../${OLD}` }],
+  ])("%s names the same document", async (_n, tool, input) => expect((await save(world(), OLD, { tool, before: { input } })).effect).toBe("allow"));
+  it.each([
+    ["no path", "write", {}], ["another document", "write", { path: NEW }], ["no patch text", "patch", { path: OLD }], ["no input", "edit", undefined],
+    ["two files in the patch", "patch", { patchText: `*** Update File: ${OLD}\n*** Update File: ${NEW}` }],
+  ])("is refused when the call does not name it: %s", async (_n, tool, input) => {
+    const w = world();
+    expect(await save(w, OLD, { tool, before: { input } })).toMatchObject({ effect: "deny", message: expect.stringContaining("TARGET_CHANGED") });
+    expect(w.asked).toEqual([]);
+  });
   it("is refused if the approval request never reached the guard", async () => {
     const w = world();
-    const call = before();
+    const call = before("write", { input: { path: OLD } });
     await onExecuteBefore(call, w.deps);
     w.deps = { ...w.deps, policy: { ...policy } };
     const silent = new DocumentGuard({ ...portOf(w), approve: async () => {} }, ioOf(w));
@@ -239,7 +276,7 @@ describe("documents: tools and calls", () => {
     await onExecuteBefore(call, w.deps);
     expect(await evaluate(evaluation(call, [NEW], { agent: L }))).toContain("CALL_UNVERIFIED");
     expect(await evaluate(evaluation(call, [NEW], { source: undefined }))).toContain("CALL_UNVERIFIED");
-    expect(await evaluate(evaluation(call, [NEW]))).toBe("allow");
+    expect(await evaluate(evaluation(call, [NEW], { metadata: { files: [{ file: NEW, status: "added" }] } }))).toBe("allow");
     expect(await evaluate(evaluation(call, [NEW]))).toContain("CALL_UNVERIFIED");
   });
   it("never loosens: a received ask or deny does not become allow", async () => {

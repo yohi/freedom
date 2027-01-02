@@ -450,6 +450,10 @@ counts once, and OpenCode's automatic approval does not approve it
 (`opencode run --auto` rejects it). Deleting, moving, and changing several files at
 once are refused.
 
+The document must stay as it was when the call started until the host writes: a
+change or a removal in between refuses the call, before or after the prompt. So of
+several changes to one document in the same step, only one is made.
+
 ### Document refusals
 
 | Reason | Meaning |
@@ -461,7 +465,8 @@ once are refused.
 | `FORMATTER_POSSIBLE` | The host could run a formatter on the document, or that cannot be ruled out. |
 | `PATH_NOT_ALLOWED`, `CHANGE_NOT_ALLOWED`, `TARGET_NOT_REGULAR` | Not the agent's own document, not one addition or change (adding over an existing file is neither), or a link. |
 | `CHANGE_UNKNOWN` | The text to replace does not match exactly once. Correct the call. |
-| `NOT_APPROVED`, `TARGET_CHANGED` | The change was not approved, or the file changed before the answer. |
+| `NOT_APPROVED` | The change was not approved. |
+| `TARGET_CHANGED` | The document is not in the state the change was made from, so the prompt would not show, or did not show, what is replaced. Read it again and repeat the change, one change to a document per step. |
 | `ASK_NOT_SUPPORTED` | A host rule asks for `edit`. An `ask` never becomes `allow`; allow `edit` for these agents in the host's configuration, or use Kira. |
 | `AGENT_UNVERIFIED`, `TOOL_UNVERIFIED`, `CALL_UNVERIFIED`, `CHECK_FAILED` | The agent, tool, call or a check could not be confirmed. |
 
@@ -473,6 +478,8 @@ one, restart the host. Values are neither logged nor shown.
 
 ### What is not guaranteed for documents
 
+- The document's state is its inode, size and times, not its text. A change that
+  leaves all of them equal, which needs a file system with coarse times, is missed.
 - The host follows links when it writes. Another process that swaps the file
   between the last check and the write is not stopped; the check only makes that
   moment short.
