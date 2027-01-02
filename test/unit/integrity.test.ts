@@ -27,9 +27,9 @@ describe("catalog", () => {
       ["freedom/kira", "implementer", "all", 5],
       ["freedom/andrew", "read-only", "all", 3],
       ["freedom/meyrin", "read-only", "all", 3],
-      ["freedom/lacus", "read-only", "all", 2],
+      ["freedom/lacus", "read-only", "all", 3],
       ["freedom/cagalli", "read-only", "all", 2],
-      ["freedom/athrun", "read-only", "all", 2],
+      ["freedom/athrun", "read-only", "all", 3],
       ["freedom/mu", "read-only", "all", 2],
       ["freedom/erica", "read-only", "all", 3],
     ]);

@@ -45,7 +45,7 @@ const READ_ONLY = ["andrew", "meyrin", "lacus", "cagalli", "athrun", "mu", "eric
 const NEW_SPECIALISTS = ["lacus", "cagalli", "athrun", "mu", "erica"] as const;
 const REVISIONS: Record<(typeof IDS)[number], number> = {
   "freedom/kira": 5, "freedom/andrew": 3, "freedom/meyrin": 3,
-  "freedom/lacus": 2, "freedom/cagalli": 2, "freedom/athrun": 2,
+  "freedom/lacus": 3, "freedom/cagalli": 2, "freedom/athrun": 3,
   "freedom/mu": 2, "freedom/erica": 3,
 };
 const BLOCK = "FREEDOM_GUARD_BLOCKED: ";

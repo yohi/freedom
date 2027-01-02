@@ -5,7 +5,7 @@
 // namespace, the evaluate action/resources/source id/metadata.method). Tool input, URLs' bodies and credentials are
 // not recorded.
 //
-// Options: { outFile, jsonlFile, repoDir?, cases?: [{ id, agent, steps, asChild?, switchTo?, children?, waitMs?, pending?: { marker } }] }
+// Options: { outFile, jsonlFile, repoDir?, cases?: [{ id, agent, steps, asChild?, switchTo?, children?, waitMs?, pending?: { marker, decision?, link? } }] }
 // Each case creates one session with `agent`, optionally switches to `switchTo`, prompts the scripted mock LLM with
 // `PLAN: <steps>` and records the session context. `outFile` is written atomically with `done: true` at the end.
 import { Plugin } from "@opencode/plugin"
@@ -161,7 +161,7 @@ export default Plugin.define({
             if (c.switchTo) record.switch = await rawCall(() => ctx.session.switchAgent({ sessionID: session.id, agent: c.switchTo }))
             const promptCall = rawCall(() => ctx.session.prompt({ sessionID: session.id, text: `PLAN: ${JSON.stringify(c.steps)} CASE:${c.id}:${c.keepPlan ? " KEEP_PLAN" : ""}` }))
             if (c.pending) {
-              // Native ask: the host must hold a pending request; nothing answers it unattended; then the fixture rejects it.
+              // Native ask: the host must hold a pending request; nothing answers it unattended; then the fixture answers it (default: reject).
               // pending: { marker } = a file (relative to options.repoDir) that the scripted command would create.
               const markerPresent = () => fs.existsSync(`${options.repoDir}/${c.pending.marker}`)
               let pending
@@ -171,7 +171,7 @@ export default Plugin.define({
                 if (list.ok && Array.isArray(list.value) && list.value.length > 0) pending = list.value[0]
               }
               record.pendingView = pending
-                ? { id: pending.id, action: pending.action, resources: pending.resources, message: pending.message }
+                ? { id: pending.id, action: pending.action, resources: pending.resources, message: pending.message, save: pending.save ?? null, files: pending.metadata?.files?.map((f) => f.status), required: pending.metadata?.required ?? null }
                 : undefined
               if (pending) {
                 record.markerWhilePending = markerPresent()
@@ -179,7 +179,12 @@ export default Plugin.define({
                 const again = await rawCall(() => ctx.permission.list({ sessionID: session.id }))
                 record.stillPendingAfter3s = again.ok && Array.isArray(again.value) ? again.value.map((x) => x.id) : "UNOBSERVED"
                 record.markerAfter3s = markerPresent()
-                record.reply = await rawCall(() => ctx.permission.reply({ sessionID: session.id, requestID: pending.id, decision: "reject", message: "v3 targeted test: rejected" }))
+                const { decision = "reject", link } = c.pending
+                if (link) {
+                  fs.rmSync(`${options.repoDir}/${link.path}`)
+                  fs.symlinkSync(link.target, `${options.repoDir}/${link.path}`)
+                }
+                record.reply = await rawCall(() => ctx.permission.reply({ sessionID: session.id, requestID: pending.id, decision, ...(decision === "reject" ? { message: "v3 targeted test: rejected" } : {}) }))
               }
             }
             record.prompt = await promptCall

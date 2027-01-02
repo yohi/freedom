@@ -34,8 +34,8 @@ const effectOf = (p: ResolvedPolicy, action: string, resource = "x") => effectFo
 describe("murrue: definition", () => {
   const murrue = OPT_IN_SPECS[0]!;
   it("is the only opt-in spec, a native primary orchestrator with a contract-conforming marker", () => {
-    expect(OPT_IN_SPECS.map((s) => [s.id, s.role, s.mode, s.revision])).toEqual([[ID, "orchestrator", "primary", 2]]);
-    expect(murrue.system.split("\n")[0]).toBe("[freedom-agent id=freedom/murrue rev=2]");
+    expect(OPT_IN_SPECS.map((s) => [s.id, s.role, s.mode, s.revision])).toEqual([[ID, "orchestrator", "primary", 3]]);
+    expect(murrue.system.split("\n")[0]).toBe("[freedom-agent id=freedom/murrue rev=3]");
     expect(markerFor(murrue)).toBe(murrue.system.split("\n")[0]);
   });
   it("leaves the eight always-registered agents as they were", () => {

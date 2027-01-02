@@ -1,16 +1,18 @@
-import { appendFileSync, existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { Plugin } from "@opencode/plugin";
 import { AgentRegistry } from "./agents/register.js";
+import { DocumentGuard, type DocumentFs } from "./guard/documents.js";
 import { installGuard, type GuardDeps, type GuardEvaluateObservation, type WorktreeInstall } from "./guard/guard.js";
 import type { Decision } from "./guard/decide.js";
 import { createGitRunner } from "./guard/git-check.js";
 import { WorktreeGuard, type WorktreeFs } from "./guard/worktree.js";
-import { createNativePort, createWorktreePort, type FreedomContext, type NativeRegistration } from "./native.js";
+import { createDocumentPort, createNativePort, createWorktreePort, type FreedomContext, type NativeRegistration } from "./native.js";
 import { parseOptions, type FsPort } from "./options.js";
 import type { ResolvedPolicy } from "./policy/types.js";
 
-const nodeFs: FsPort & WorktreeFs = {
+const nodeFs: FsPort & WorktreeFs & DocumentFs = {
   realpath(p) {
     try {
       return realpathSync(p);
@@ -28,6 +30,20 @@ const nodeFs: FsPort & WorktreeFs = {
   exists(p) {
     return lstatSync(p, { throwIfNoEntry: false }) !== undefined;
   },
+  lstat(p) {
+    const s = lstatSync(p, { throwIfNoEntry: false, bigint: true });
+    if (s === undefined) return undefined;
+    return { type: s.isFile() ? "file" : s.isDirectory() ? "directory" : "other", links: Number(s.nlink), identity: [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":") };
+  },
+  read(p) {
+    try {
+      return readFileSync(p, "utf8");
+    } catch (e) {
+      const { code } = e as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw e;
+    }
+  },
 };
 
 /** The Worktree checks, when the Owner opted the orchestrator in. Reads only static context values here. */
@@ -37,6 +53,15 @@ function worktreeInstall(ctx: Plugin.Context, policy: ResolvedPolicy): WorktreeI
   const port = createWorktreePort(ctx);
   const git = createGitRunner(agent.worktree!.projects.flatMap((p) => [p.root, p.directory]));
   return { port, guard: new WorktreeGuard(port, agent, { fs: nodeFs, git, platform: process.platform }) };
+}
+
+/** The document checks, when the Owner opted Athrun or Lacus in. */
+function documentGuard(ctx: Plugin.Context, policy: ResolvedPolicy): DocumentGuard | undefined {
+  const projects = Object.values(policy.agents).flatMap((a) => a.documents?.projects ?? []);
+  if (projects.length === 0) return undefined;
+  const port = createDocumentPort(ctx);
+  const git = createGitRunner([...projects, port.host.directory]);
+  return new DocumentGuard(port, { fs: nodeFs, git, platform: process.platform, env: process.env, home: homedir() });
 }
 
 const log = (text: string): void => console.error(`[freedom] ${text}`);
@@ -152,8 +177,10 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
   // One immutable snapshot, shared by the native projection and the guard (no other policy state exists).
   const policy = parsed.options.policy;
   let worktree: WorktreeInstall | undefined;
+  let documents: DocumentGuard | undefined;
   try {
     worktree = worktreeInstall(ctx, policy);
+    documents = documentGuard(ctx, policy);
   } catch (e) {
     log(`setup failed, nothing registered: ${message(e)}`);
     return noop;
@@ -171,6 +198,7 @@ export async function setup(ctx: Plugin.Context): Promise<() => Promise<void>> {
     policy.observe ? makeObserver() : undefined,
     makeEvaluateTestObserver(),
     worktree,
+    documents,
   );
   if (!installed.ok) {
     log(

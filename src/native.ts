@@ -302,6 +302,16 @@ export interface WorktreePort {
   };
 }
 
+/** Host access of the document checks. Every method rejects on a failure or an unexpected shape. */
+export interface DocumentPort extends Pick<WorktreePort, "plugins" | "session"> {
+  /** `projectDirectory`: the root of the checkout or worktree this Location is in. */
+  readonly host: WorktreePort["host"] & { readonly projectDirectory: string };
+  toolNames(): Promise<readonly string[]>;
+  integrations(): Promise<readonly string[]>;
+  /** `ctx.permission.assert`: rules, hooks and, on `ask`, a prompt. Resolves when allowed, rejects otherwise. */
+  approve(input: Pick<EvaluateEvent, "sessionID" | "agent" | "action" | "resources" | "metadata" | "source">): Promise<void>;
+}
+
 const malformed = (what: string): Error => new Error(`${what} returned an unexpected shape`);
 const PAGE = 100;
 const MAX_PAGES = 20;
@@ -409,5 +419,29 @@ export function createWorktreePort(ctx: WorktreeContext): WorktreePort {
         throw new Error("storage.scan did not end");
       },
     },
+  };
+}
+
+export type DocumentContext = WorktreeContext & Pick<Plugin.Context, "integration" | "permission">;
+
+export function createDocumentPort(ctx: DocumentContext): DocumentPort {
+  const { host, plugins, session } = createWorktreePort(ctx);
+  const ids = (list: unknown, what: string): string[] => {
+    if (!Array.isArray(list)) throw malformed(what);
+    return list.map((x: unknown) => {
+      if (!isObj(x) || !isStr(x.id)) throw malformed(what);
+      return x.id;
+    });
+  };
+  return {
+    host: { ...host, projectDirectory: ctx.location.project.directory },
+    plugins,
+    session,
+    toolNames: async () => ids(await ctx.tool.list(), "tool.list"),
+    async integrations() {
+      const out: unknown = await ctx.integration.list();
+      return ids(isObj(out) ? out.data : undefined, "integration.list");
+    },
+    approve: (input) => ctx.permission.assert(input as Parameters<typeof ctx.permission.assert>[0]),
   };
 }

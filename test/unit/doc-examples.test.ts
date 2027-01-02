@@ -9,7 +9,7 @@ const doc = readFileSync(path.join(__dirname, "../../docs/permission-v3.md"), "u
 const blocks = [...doc.matchAll(/```jsonc\n([\s\S]*?)```/g)].map((m) => m[1]!).filter((b) => /"version": ?3/.test(b) && !b.includes("<"));
 
 describe("docs/permission-v3.md examples", () => {
-  it("has the four concrete examples", () => expect(blocks.length).toBe(4));
+  it("has the five concrete examples", () => expect(blocks.length).toBe(5));
   blocks.forEach((b, i) => {
     it(`example #${i + 1} parses`, () => {
       const r = parsePolicyV3(JSON.parse(b.replace(/^\s*\/\/.*$/gm, "")));
