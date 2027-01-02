@@ -18,7 +18,7 @@ const integrationDurations: Readonly<Record<string, number>> = {
 };
 
 class DurationBalancedSequencer extends BaseSequencer {
-  override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
+  override shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { count, index } = this.ctx.config.shard!;
     const shards = Array.from({ length: count }, () => ({
       seconds: 0,
@@ -31,11 +31,14 @@ class DurationBalancedSequencer extends BaseSequencer {
     weightedFiles.sort((a, b) => b.seconds - a.seconds || a.file.moduleId.localeCompare(b.file.moduleId, "en"));
 
     for (const { file, seconds } of weightedFiles) {
-      const lightest = shards.reduce((best, shard) => shard.seconds < best.seconds ? shard : best);
+      const lightest = shards.reduce(
+        (best, shard) => shard.seconds < best.seconds ? shard : best,
+        shards[0],
+      );
       lightest.files.push(file);
       lightest.seconds += seconds;
     }
-    return shards[index - 1].files;
+    return Promise.resolve(shards[index - 1].files);
   }
 }
 
