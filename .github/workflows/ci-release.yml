@@ -11,14 +11,39 @@ concurrency:
   group: freedom-ci-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  build:
+  package:
     if: ${{ github.event_name != 'workflow_dispatch' }}
-    uses: yohi/.github/.github/workflows/common-ci-bun.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    uses: yohi/.github/.github/workflows/common-ci-bun.yml@97c03aaa2a1990ecc47f68280bba8538b4deaac9
     with:
       bun_version: "1.4.5"
-      commands: bash scripts/verify-release-package.sh
+      commands: bash scripts/verify-release-package.sh --skip-integration
       artifact_name: freedom-package
       artifact_path: release-artifacts/freedom.tgz
+
+  integration:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    uses: yohi/.github/.github/workflows/common-ci-bun.yml@97c03aaa2a1990ecc47f68280bba8538b4deaac9
+    with:
+      bun_version: "1.4.5"
+      commands: bash scripts/run-isolated-integration.sh --shard=${{ matrix.shard }}/4
+
+  build:
+    name: build / check
+    needs: [package, integration]
+    if: ${{ always() && github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require package verification and every integration shard
+        env:
+          PACKAGE_RESULT: ${{ needs.package.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+        run: test "$PACKAGE_RESULT" = success && test "$INTEGRATION_RESULT" = success
 
   bootstrap:
     needs: build
