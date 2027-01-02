@@ -58,6 +58,12 @@ function inputPath(tool: string, input: unknown): string | undefined {
   return files.length === 1 ? files[0]![1]!.trim() : undefined;
 }
 
+/** Judged by the text alone: `resource` is, in its normal form, a document this agent may save. */
+function ownDocument(agent: string, resource: string): boolean {
+  const scope = DOCUMENT_SCOPES.get(agent);
+  return scope !== undefined && path.posix.dirname(resource) === scope.directory && scope.name.test(path.posix.basename(resource)) && path.posix.normalize(resource) === resource;
+}
+
 const sameFile = (a: Target | undefined, b: Target | undefined): boolean => isObj(a) && isObj(b) && a.identity === b.identity;
 
 /** One added or modified file, and the evaluation names exactly it. */
@@ -118,8 +124,7 @@ export class DocumentGuard {
       const change = singleTarget(event);
       if (change === undefined) return deny("CHANGE_NOT_ALLOWED");
       const { resource } = change;
-      const scope = DOCUMENT_SCOPES.get(agent)!;
-      if (path.posix.dirname(resource) !== scope.directory || !scope.name.test(path.posix.basename(resource)) || path.posix.normalize(resource) !== resource) return deny("PATH_NOT_ALLOWED");
+      if (!ownDocument(agent, resource)) return deny("PATH_NOT_ALLOWED");
       const reason = await this.context(event.sessionID, grant, verified);
       if (reason !== undefined) return deny(reason);
       const target = this.target(resource);
@@ -182,11 +187,16 @@ export class DocumentGuard {
     return this.formatter;
   }
 
-  /** The state of the file a call names. Another file never has the same identity as the one the host evaluates. */
+  /**
+   * The state of the agent's own document that a call names; another one never has the same identity. Any other path is
+   * refused later, so it is not looked up: it may be outside the project, and the host has not judged it yet.
+   */
   private named(event: ExecuteBeforeEvent): Target | undefined {
     const file = inputPath(event.tool, event.input);
     const { directory } = this.port.host;
-    return file === undefined ? undefined : this.target(path.relative(directory, path.resolve(directory, file)));
+    if (file === undefined) return undefined;
+    const resource = path.relative(directory, path.resolve(directory, file));
+    return ownDocument(event.agent, resource) ? this.target(resource) : undefined;
   }
 
   /** Every parent is a real directory or missing; the document is missing, or a regular file with no other name. */

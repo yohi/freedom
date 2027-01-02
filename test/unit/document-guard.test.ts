@@ -27,11 +27,11 @@ function world(o: { directory?: string; platform?: NodeJS.Platform } = {}) {
     tools: ["read", "write"], integrations: ["anthropic"], git: [P, WT] as string[] | undefined,
     entries: new Map<string, Entry>([["docs", dir()], ["docs/superpowers", dir()], [SPECS, dir()], [OLD, file()]].map(([p, e]) => [`${at}/${p as string}`, e as Entry])),
     config: {} as Record<string, string>, links: new Map<string, string>(),
-    asked: [] as Parameters<DocumentPort["approve"]>[0][], saved: [] as unknown[], verified: true,
+    asked: [] as Parameters<DocumentPort["approve"]>[0][], saved: [] as unknown[], verified: true, statted: [] as string[],
     /** What the user does while the request is open. */
     answer: async (): Promise<void> => {},
   };
-  const fs: DocumentFs = { realpath: (p) => w.links.get(p) ?? p, lstat: (p) => w.entries.get(p), read: (p) => w.config[p] };
+  const fs: DocumentFs = { realpath: (p) => w.links.get(p) ?? p, lstat: (p) => { w.statted.push(p); return w.entries.get(p); }, read: (p) => w.config[p] };
   const port: DocumentPort = {
     get host() { return w.host; },
     session: async () => w.session, plugins: async () => w.plugins, toolNames: async () => w.tools, integrations: async () => w.integrations,
@@ -190,6 +190,25 @@ describe("documents: an existing document", () => {
     appearedEarlier.entries.delete(`${P}/${OLD}`);
     expect(await save(appearedEarlier, OLD, { tool, during: replace(appearedEarlier), evaluate: status("modified") })).toMatchObject({ effect: "deny", message: expect.stringContaining("TARGET_CHANGED") });
     for (const w of [changed, removed, appeared, appearedEarlier]) expect(w.asked).toEqual([]);
+  });
+  // F-030-02: the file system may be a slow or remote one, and the host has not refused the path yet.
+  const calling = async (agent: string, tool: string, input: unknown) => {
+    const w = world();
+    await onExecuteBefore(before(tool, { agent, input }), w.deps);
+    return w.statted;
+  };
+  it.each([
+    ["a product file", "src/a.ts"], ["an external path", "/mnt/x/secret"], ["another project", `/q/${OLD}`], ["a path out of the project", `../q/${OLD}`], ["the other agent's document", `${PLANS}/2027-01-01-old.md`],
+    ["another name", `${SPECS}/notes.md`], ["a subdirectory", `${SPECS}/sub/2027-01-01-old-design.md`], ["a path that leaves its directory", `${SPECS}/../../../src/a.ts`], ["the directory", SPECS], ["nothing", ""], ["a NUL", `${OLD}\0`],
+  ])("the file system is not asked about what the agent may not save: %s", async (_n, p) => {
+    for (const tool of ["write", "edit", "patch"]) expect(await calling(A, tool, inputFor(tool, p)), tool).toEqual([]);
+  });
+  it("its own document is looked up before the host reads it", async () => {
+    const own = (file: string) => file.split("/").map((_, i, all) => `${P}/${all.slice(0, i + 1).join("/")}`);
+    for (const tool of ["write", "edit", "patch"]) for (const p of [OLD, `${P}/${OLD}`, `./docs/../${OLD}`]) expect(await calling(A, tool, inputFor(tool, p)), `${tool} ${p}`).toEqual(own(OLD));
+    const plan = `${PLANS}/2027-01-01-old.md`;
+    expect(await calling(L, "write", { path: plan })).toEqual(own(PLANS).slice(0, 3)); // stops at the missing directory
+    expect(await calling(L, "write", { path: OLD })).toEqual([]);
   });
   it("says how to go on when the preview is of another state", async () => {
     const w = world();
